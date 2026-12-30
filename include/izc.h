@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 #define IZC_UNKNOWN UINT64_MAX  // Size.
-typedef enum { IZC_OK, IZC_CORRUPT, IZC_TRUNCATED, IZC_CAPACITY, IZC_MEMORY, IZC_MISUSE, IZC_CHECKSUM, IZC_DICTIONARY } izc_error;
+typedef enum { IZC_OK, IZC_CORRUPT, IZC_TRUNCATED, IZC_CAPACITY, IZC_MEMORY, IZC_MISUSE, IZC_CHECKSUM, IZC_DICTIONARY, IZC_NEWER } izc_error;
 IZC_API const char* izc_error_text(izc_error error);
 
 typedef struct { size_t read, written; izc_error error; } izc_result;
@@ -273,9 +273,10 @@ static izc_error izc_varint(izc_input* in, uint64_t* x) {
 static izc_error izc_read_frame(izc_input* in, izc_info* f) {
     memset(f, 0, sizeof *f); const uint8_t* h = izc_take(in, 4); if (!h) return IZC_TRUNCATED;
     if ((izc_load32(h) & ~15u) == IZC_SKIPPABLE) { if (!(h = izc_take(in, 4))) return IZC_TRUNCATED; f->skip = izc_load32(h); return IZC_OK; }
-    if (memcmp(h, "IZC", 3) || h[3] != IZC_VERSION) return IZC_CORRUPT;
+    if (memcmp(h, "IZC", 3) || !h[3]) return IZC_CORRUPT;
+    if (h[3] > IZC_VERSION) return IZC_NEWER;
     if (!(h = izc_take(in, 1))) return IZC_TRUNCATED;
-    f->window = (*h & 31u) + IZC_MIN_WINDOW; f->checksum = *h & IZC_CHECKED; f->size = IZC_UNKNOWN; if (f->window > IZC_MAX_HISTORY) return IZC_CORRUPT;
+    f->window = (*h & 31u) + IZC_MIN_WINDOW; f->checksum = *h & IZC_CHECKED; f->size = IZC_UNKNOWN; if (f->window > IZC_MAX_HISTORY) return IZC_NEWER;
     if (*h & IZC_SIZED) IZC_TRY(izc_varint(in, &f->size));
     if (*h & IZC_PRIMED) { if (!(h = izc_take(in, 4))) return IZC_TRUNCATED; if (!(f->dictionary = izc_load32(h))) return IZC_CORRUPT; }
     return IZC_OK;
@@ -288,6 +289,7 @@ IZC_INLINE uint32_t izc_largest(uint32_t history) { return history > 20 ? IZC_BL
 static izc_error izc_read_block(izc_input* in, uint64_t remaining, uint32_t history, izc_block* b) {
     uint64_t x, y, z; IZC_TRY(izc_varint(in, &x)); memset(b, 0, sizeof *b); if (!x && remaining > INT64_MAX) return IZC_OK;
     b->mode = x & 3; if (x == IZC_REPEAT) return IZC_OK;
+    if (x == IZC_LZ || x == IZC_ENTROPY) return IZC_NEWER;  // Reserved.
     x >>= 2; if (!x || x > remaining || x > izc_largest(history)) return IZC_CORRUPT;
     b->bytes = (uint32_t)x;
     if (b->mode == IZC_RAW) b->payload = b->bytes;
@@ -2537,6 +2539,7 @@ IZC_API const char* izc_error_text(izc_error error) {
         case IZC_MISUSE: return "invalid arguments, or no reset after an error";
         case IZC_CHECKSUM: return "checksum does not match";
         case IZC_DICTIONARY: return "needs another dictionary";
+        case IZC_NEWER: return "needs a newer version of IZC";
     }
     return "unknown error";
 }

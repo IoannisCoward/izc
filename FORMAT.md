@@ -21,6 +21,8 @@ A frame is *small* if h ≤ 16 and it has no dictionary. Its offsets take fewer 
 
 **Skippable frames** are those of Zstandard and LZ4: a 32-bit magic from `0x184D2A50` to `0x184D2A5F`, a 32-bit size, and as many bytes of any content. They decode to nothing. Frames of both kinds can follow one another.
 
+**Reserved.** Later versions may give these a meaning. A decoder must refuse them, and should say that it is too old rather than that the input is corrupt: versions above 1, values of `h − 10` above 21, and the bytes 2 and 3 where a block could start. Version 0 is invalid.
+
 ## Dictionaries
 
 A dictionary is a string of bytes that both sides know. It counts as the output right before the frame, as far as the history reaches: matches and copies may read from it. Its identifier is the upper 32 bits of its XXH3, or 1 if they are zero.
