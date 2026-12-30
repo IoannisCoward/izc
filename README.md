@@ -13,6 +13,8 @@ It beats LZ4 and Zstandard on **ratio, compression speed and decompression speed
 
 It covers one-shot, streaming and multithreaded compression, dictionaries, patches and checksums. IZC aims to be the codec you reach for by default.
 
+It has optimized kernels for x86-64 v2 (SSE4.1), v3 (AVX2) and v4 (AVX-512 with VBMI), picked at run time, and for ARM NEON.
+
 It is extensively tested on x86-64 and ARM, with compressor and decompressor both fuzzed and run under address and undefined-behaviour sanitizers.
 
 <picture>
@@ -81,7 +83,7 @@ izc -D v1.bin v2.bin                   # a patch against an older version
 izc --train -o json.dict samples/*     # a dictionary for small files
 ```
 
-No dependencies. GCC, Clang or MSVC. SSE4.1, AVX2, AVX-512 and NEON are built in and picked at run time. Corrupt input is an error; it never reads or writes outside your buffers.
+No dependencies. GCC, Clang or MSVC. Plain C where there is no kernel. Corrupt input is an error; it never reads or writes outside your buffers.
 
 ## Why it is fast
 
