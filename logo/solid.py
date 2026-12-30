@@ -12,9 +12,9 @@ def cell(i,j,k): # its profile in (x,z), or None
     p=Zx.intersection(box(xs[i],zs[k],xs[i+1],zs[k+1])); return U(polys(p)) if polys(p) else None
 polys=lambda g:[p for p in getattr(g,'geoms',[g]) if p.geom_type=='Polygon' and p.area>1e-3]
 F=[]
-for i in range(3):
-    for j in (2,1,0):
-        for k in range(3):
+for k in range(3):  # Layers outermost, or the diagonal's outline shows on the I.
+    for i in range(3):
+        for j in (2,1,0):
             p=cell(i,j,k)
             if p is None: continue
             c=list(p.exterior.coords); area=sum(a[0]*b[1]-b[0]*a[1] for a,b in zip(c,c[1:])); c=c if area>0 else c[::-1]; y0,y1=ys[j],ys[j+1]; side=[]
@@ -32,14 +32,14 @@ for i in range(3):
             q=cell(i,j-1,k); front=polys(p.difference(q.buffer(1e-6)) if q is not None else p)
             order=['slant','top','right']; side.sort(key=lambda f:order.index(f[0])); F+=side+[('left',[(a,y0,b) for a,b in f.exterior.coords[:-1]]) for f in front]
 ISO=(45,math.degrees(math.atan(1/math.sqrt(2)))); VI,VZ,VC=(0,90),(0,0),(90,0)
-# Each turn starts fast and settles; letters land larger than the corner view, a little too large at first.
+# Each turn starts fast and settles. Letters are 1.42 times as large as the corner view; between two of them the solid steps back to stay in the frame.
 def path(hold=.7,move=.8,n=16):  # Time, azimuth, elevation, scale.
-    K=[(0,*ISO,1)]; T=0; seq=[ISO,VI,VZ,VC,ISO]; size=lambda v:1 if v==ISO else 1.42
+    K=[(0,*ISO,1)]; T=0; seq=[ISO,VI,VZ,VC,ISO]
     for a,b in zip(seq,seq[1:]):
-        T+=hold+.5*(a==ISO); K.append((T,*a,size(a)))
+        T+=hold+.5*(a==ISO); K.append((T,*a,1 if a==ISO else 1.42))
         for m in range(1,n+1):
-            x=m/n; u=1-(1-x)**5-5*x*(1-x)**4; dip=.16*math.sin(math.pi*min(1,x/.62))**2; pop=.07*math.sin(math.pi*max(0,(x-.5)/.5))**2
-            K.append((T+move*x,*(p+(q-p)*u for p,q in zip(a,b)),(size(a)+(size(b)-size(a))*u)*(1-dip+pop)))
+            x=m/n; u=1-(1-x)**5-5*x*(1-x)**4; c=u if a==ISO else 1-u
+            K.append((T+move*x,*(p+(q-p)*u for p,q in zip(a,b)),1+.42*c**3 if ISO in(a,b) else 1.42-.2*math.sin(math.pi*u)**2))
         T+=move
     return K
 def proj(p,az,el,k):
