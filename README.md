@@ -9,7 +9,7 @@
 
 IZC (IZ compression) is an LZ codec in one short C11 header that decodes at up to **20 GB/s on one core**.
 
-It beats LZ4 and Zstandard on **ratio, compression speed and decompression speed at once**. Without entropy coding it decodes on average more than twice as fast as LZ4. With entropy coding it reaches Zstandard's ratios and decodes more than three times as fast.
+It beats LZ4 and Zstandard on **ratio, compression speed and decompression speed at once**. Without entropy coding it decodes on average about twice as fast as LZ4. With entropy coding it reaches Zstandard's ratios and decodes more than three times as fast.
 
 It covers one-shot, streaming and multithreaded compression, dictionaries, patches and checksums. IZC aims to be the codec you reach for by default.
 
@@ -19,21 +19,23 @@ It is extensively tested on x86-64 and ARM, with compressor and decompressor bot
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/plots/decode-dark.svg">
-  <img alt="Compression ratio against decompression speed for IZC, Zstandard, LZ4, ZXC, Brotli and zlib" src="bench/plots/decode-light.svg">
+  <img alt="Compression ratio against decompression speed for IZC, Zstandard, LZ4, ZXC, misa77, Brotli and zlib" src="bench/plots/decode-light.svg">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/plots/compress-dark.svg">
-  <img alt="Compression ratio against compression speed for IZC, Zstandard, LZ4, ZXC, Brotli and zlib" src="bench/plots/compress-light.svg">
+  <img alt="Compression ratio against compression speed for IZC, Zstandard, LZ4, ZXC, misa77, Brotli and zlib" src="bench/plots/compress-light.svg">
 </picture>
 
 | | Ratio | Compress, MB/s | Decompress, GB/s |
 |---|---:|---:|---:|
 | ZXC 1 | 1.63 | 1180 | 16.3 |
 | **IZC, level −2** | **1.71** | **1867** | **19.0** |
-| LZ4 | 2.10 | 1054 | 6.9 |
+| LZ4 | 2.11 | 1150 | 7.5 |
 | **IZC, level 0** | **2.10** | **1208** | **16.0** |
-| LZ4 HC 9 | 2.72 | 59 | 6.5 |
+| misa77 3 | 2.35 | 226 | 18.2 |
+| **IZC, level 2** | **2.38** | **885** | **15.0** |
+| LZ4 HC 9 | 2.72 | 67 | 7.2 |
 | **IZC, level 9** | **2.94** | **75** | **13.3** |
 | ZXC 7 | 3.03 | 20 | 7.7 |
 | **IZC + light entropy, level 3** | **3.05** | **524** | **9.6** |
@@ -42,6 +44,7 @@ It is extensively tested on x86-64 and ARM, with compressor and decompressor bot
 | Zstandard 9 | 3.59 | 124 | 2.6 |
 | **IZC + entropy, level 7** | **3.62** | **131** | **7.6** |
 | Zstandard 19 | 4.01 | 5 | 2.3 |
+| misa77 13 | 4.04 | 4 | 7.1 |
 | **IZC + entropy, level 12** | **4.09** | **8** | **7.1** |
 
 Silesia on one core of a Ryzen 9 9950X, Clang `-O3 -march=native`. [Every level](LEVELS.md) · [raw data](bench/silesia.csv)

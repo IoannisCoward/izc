@@ -46,21 +46,21 @@ With entropy coding, level −3 takes the strides of −2.
 
 | Other codecs | Ratio | Compress | Decompress |
 |---|---:|---:|---:|
-| LZ4 1.10, `--fast=31` | 1.453 | 2220 | 9.2 |
-| LZ4 1.10, `--fast=16` | 1.609 | 1722 | 7.4 |
-| LZ4 1.10, `--fast=7` | 1.798 | 1386 | 6.9 |
-| LZ4 1.10, `--fast=3` | 1.944 | 1216 | 7.0 |
-| LZ4 1.10 | 2.101 | 1054 | 6.9 |
-| LZ4 HC 3 | 2.606 | 167 | 6.2 |
-| LZ4 HC 4 | 2.656 | 138 | 6.3 |
-| LZ4 HC 5 | 2.686 | 114 | 6.4 |
-| LZ4 HC 6 | 2.704 | 95 | 6.5 |
-| LZ4 HC 7 | 2.714 | 80 | 6.5 |
-| LZ4 HC 8 | 2.719 | 68 | 6.5 |
-| LZ4 HC 9 | 2.721 | 59 | 6.5 |
-| LZ4 HC 10 | 2.731 | 41 | 6.7 |
-| LZ4 HC 11 | 2.741 | 25 | 6.7 |
-| LZ4 HC 12 | 2.743 | 21 | 6.8 |
+| LZ4 1.12, `--fast=31` | 1.450 | 2415 | 10.2 |
+| LZ4 1.12, `--fast=16` | 1.615 | 1865 | 8.4 |
+| LZ4 1.12, `--fast=7` | 1.805 | 1502 | 7.8 |
+| LZ4 1.12, `--fast=3` | 1.956 | 1308 | 7.7 |
+| LZ4 1.12 | 2.113 | 1150 | 7.5 |
+| LZ4 HC 3 | 2.606 | 186 | 6.8 |
+| LZ4 HC 4 | 2.656 | 155 | 6.9 |
+| LZ4 HC 5 | 2.686 | 129 | 7.0 |
+| LZ4 HC 6 | 2.704 | 108 | 7.1 |
+| LZ4 HC 7 | 2.714 | 91 | 7.1 |
+| LZ4 HC 8 | 2.719 | 77 | 7.2 |
+| LZ4 HC 9 | 2.721 | 67 | 7.2 |
+| LZ4 HC 10 | 2.733 | 42 | 7.4 |
+| LZ4 HC 11 | 2.742 | 31 | 7.4 |
+| LZ4 HC 12 | 2.743 | 23 | 7.4 |
 | ZXC 1.1, level 1 | 1.633 | 1180 | 16.3 |
 | ZXC 1.1, level 2 | 1.855 | 829 | 14.0 |
 | ZXC 1.1, level 3 | 2.147 | 449 | 12.2 |
@@ -68,6 +68,15 @@ With entropy coding, level −3 takes the strides of −2.
 | ZXC 1.1, level 5 | 2.503 | 258 | 10.0 |
 | ZXC 1.1, level 6, entropy | 2.764 | 26 | 9.1 |
 | ZXC 1.1, level 7, entropy | 3.026 | 20 | 7.7 |
+| misa77 0.9, level 1 | 2.139 | 661 | 13.2 |
+| misa77 0.9, level 2 | 2.258 | 441 | 16.3 |
+| misa77 0.9, level 3 | 2.348 | 226 | 18.2 |
+| misa77 0.9, level 4 | 2.479 | 136 | 15.5 |
+| misa77 0.9, level 5 | 2.648 | 30 | 14.7 |
+| misa77 0.9, level 6 | 3.092 | 5 | 13.4 |
+| misa77 0.9, level 11, entropy | 3.650 | 98 | 6.8 |
+| misa77 0.9, level 12, entropy | 3.881 | 16 | 6.7 |
+| misa77 0.9, level 13, entropy | 4.043 | 4 | 7.1 |
 | Zstandard 1.6, `--fast=20` | 1.591 | 1640 | 4.8 |
 | Zstandard 1.6, `--fast=10` | 1.799 | 1298 | 4.3 |
 | Zstandard 1.6, `--fast=7` | 1.937 | 1162 | 3.9 |
@@ -118,7 +127,7 @@ With entropy coding, level −3 takes the strides of −2.
 | zlib 1.3, level 8 | 3.131 | 26 | 0.6 |
 | zlib 1.3, level 9 | 3.133 | 21 | 0.6 |
 
-Reproduce with `-DIZC_BENCHMARK=ON` and `izc_benchmark CORPUS [repetitions] [izc:9 izcl:9 izch:9 zstd:3 lz4:0 zxc:3 brotli:5 zlib:6 ...]`.
+Reproduce with `-DIZC_BENCHMARK=ON` and `izc_benchmark CORPUS [repetitions] [izc:9 izcl:9 izch:9 zstd:3 lz4:0 zxc:3 misa77:3 brotli:5 zlib:6 ...]`.
 
 Working memory, resident, to compress a 50 MB file in one call:
 

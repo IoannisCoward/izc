@@ -5,6 +5,7 @@
 #include <brotli/encode.h>
 #include <lz4.h>
 #include <lz4hc.h>
+#include <misa77/misa77.h>
 #include <zlib.h>
 #include <zstd.h>
 #include <zxc.h>
@@ -39,6 +40,9 @@ static Setting parse(const std::string& name) {
     } else if (codec == "zxc") {
         s.encode = [level](auto& in, auto& out) { return size_t(zxc_compress(in.data(), in.size(), out.data(), out.size(), level)); };
         s.decode = [d = std::shared_ptr<zxc_dctx>(zxc_create_dctx(), zxc_free_dctx)](auto& in, size_t n, uint8_t* out, size_t size) { zxc_decompress_dctx(d.get(), in.data(), n, out, size); };
+    } else if (codec == "misa77") {
+        s.encode = [c = misa77::config(int8_t(level))](auto& in, auto& out) { return size_t(misa77::compress(in.data(), in.size(), out.data(), out.size(), c)); };
+        s.decode = [](auto& in, size_t n, uint8_t* out, size_t size) { misa77::decompress(in.data(), n, out, size); };
     } else {
         // izc: raw LZ; izcl, izch: with light and full entropy coding.
         if (codec != "izc" && codec != "izcl" && codec != "izch") throw std::invalid_argument("unknown codec " + codec);
