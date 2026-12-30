@@ -2,8 +2,8 @@
 import math
 from shapely.geometry import Polygon as P,box
 from shapely.ops import unary_union as U
-t,w,s=24,36,26; e=1e-6
-diag=P([(0,0),(w,0),(100,100),(100-w,100)]); Zx=U([diag,box(0,0,100,t),box(0,100-t,100,100)])
+t,w,s=24,36,28; e=1e-6
+diag=P([(0,t),(w,t),(100,100-t),(100-w,100-t)]); Zx=U([diag,box(0,0,100,t),box(0,100-t,100,100)])
 xs=[0,50-s/2,50+s/2,100]; ys=[0,t,100-t,100]; zs=[0,t,100-t,100]
 I=lambda i,j:j!=1 or i==1
 C=lambda j,k:j==0 or k!=1
@@ -21,7 +21,7 @@ for i in range(3):
             for (a,b),(a1,b1) in zip(c,c[1:]):
                 nx,nz=b1-b,a-a1; L=math.hypot(nx,nz); nx/=L; nz/=L
                 if nx<=e and nz<=e: continue                       # never faces us
-                kind='right' if abs(nz)<e else 'top' if abs(nx)<e else 'slant' if nx>0 else 'slope'; spans=[((a,b),(a1,b1))]
+                kind='right' if abs(nz)<e else 'top' if abs(nx)<e else 'slant'; spans=[((a,b),(a1,b1))]
                 if kind in('right','top'):                          # drop what a neighbour covers
                     q=cell(i+1,j,k) if kind=='right' else cell(i,j,k+1); ax=1 if kind=='right' else 0; lo,hi=sorted(((a,b)[ax],(a1,b1)[ax])); at=(a,b)[1-ax]
                     if q is not None and abs(at-(xs[i+1] if ax else zs[k+1]))<e:
@@ -30,30 +30,33 @@ for i in range(3):
                             f=lambda u:(at,u) if ax else (u,at); spans=[(f(x),f(y)) for x,y in ((lo,max(lo,min(v))),(min(hi,max(v)),hi)) if y-x>1e-3]
                 for u,v in spans: side.append((kind,[(u[0],y0,u[1]),(v[0],y0,v[1]),(v[0],y1,v[1]),(u[0],y1,u[1])]))
             q=cell(i,j-1,k); front=polys(p.difference(q.buffer(1e-6)) if q is not None else p)
-            order=['slope','slant','top','right']; side.sort(key=lambda f:order.index(f[0])); F+=side+[('left',[(a,y0,b) for a,b in f.exterior.coords[:-1]]) for f in front]
+            order=['slant','top','right']; side.sort(key=lambda f:order.index(f[0])); F+=side+[('left',[(a,y0,b) for a,b in f.exterior.coords[:-1]]) for f in front]
 ISO=(45,math.degrees(math.atan(1/math.sqrt(2)))); VI,VZ,VC=(0,90),(0,0),(90,0)
-ease=lambda u:u*u*u*(u*(6*u-15)+10)
-def path(hold=1.0,move=1.15,n=14): # (time, azimuth, elevation, facing)
-    K=[]; T=0; seq=[ISO,VI,VZ,VC,ISO]; K.append((0,*ISO))
+# Each turn starts fast and settles; letters land larger than the corner view, a little too large at first.
+def path(hold=.7,move=.8,n=16):  # Time, azimuth, elevation, scale.
+    K=[(0,*ISO,1)]; T=0; seq=[ISO,VI,VZ,VC,ISO]; size=lambda v:1 if v==ISO else 1.42
     for a,b in zip(seq,seq[1:]):
-        T+=hold*(1.5 if a==ISO else 1); K.append((T,*a))
-        for m in range(1,n+1): u=ease(m/n); K.append((T+move*m/n,a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u))
+        T+=hold+.5*(a==ISO); K.append((T,*a,size(a)))
+        for m in range(1,n+1):
+            x=m/n; u=1-(1-x)**5-5*x*(1-x)**4; dip=.16*math.sin(math.pi*min(1,x/.62))**2; pop=.07*math.sin(math.pi*max(0,(x-.5)/.5))**2
+            K.append((T+move*x,*(p+(q-p)*u for p,q in zip(a,b)),(size(a)+(size(b)-size(a))*u)*(1-dip+pop)))
         T+=move
     return K
-def proj(p,az,el):
-    x,y,z=(c-50 for c in p); a,b=math.radians(az),math.radians(el); r=x*math.cos(a)+y*math.sin(a); d=-x*math.sin(a)+y*math.cos(a); return r,-(z*math.cos(b)+d*math.sin(b))
+def proj(p,az,el,k):
+    x,y,z=(c-50 for c in p); a,b=math.radians(az),math.radians(el); r=x*math.cos(a)+y*math.sin(a); d=-x*math.sin(a)+y*math.cos(a); return k*r,-k*(z*math.cos(b)+d*math.sin(b))
 mix=lambda a,b,u:'#'+''.join(f'{round(int(a[i:i+2],16)*(1-u)+int(b[i:i+2],16)*u):02x}' for i in(1,3,5))
 def fills(az,el,c):
     a,b=math.radians(az),math.radians(el); f=math.sin(a)*math.cos(b); u=min(1,max(0,(f-.577)/(1-.577)))
-    k=dict(top=c['top'],left=c['left'],right=mix(c['right'],c['top'],u),slant=mix(c['slant'],c['top'],u),slope=c['slope'])
-    face=dict(top=math.sin(b),left=math.cos(a)*math.cos(b),right=f); m=max(face,key=face.get)      # an edge-on face takes the colour in front, or it shows as a hairline
+    tilt=((100-2*t)*f-(100-w)*math.sin(b))/math.hypot(100-w,100-2*t)                               # above 0 the diagonal shows its lower side
+    k=dict(top=c['top'],left=c['left'],right=mix(c['right'],c['top'],u),slant=mix(c['slant'],c['top'],u) if tilt>0 else c['slope'])
+    face=dict(top=math.sin(b),left=math.cos(a)*math.cos(b),right=f,slant=abs(tilt)); m=max(face,key=face.get)      # an edge-on face takes the colour in front, or it shows as a hairline
     return k|{n:k[m] for n,v in face.items() if v<.03}
-DARK=dict(top='#46a0ff',left='#ffffff',right='#1a5cab',slant='#12396b',slope='#8cc4ff'); LIGHT=dict(top='#46a0ff',left='#1d2a38',right='#1b5fb0',slant='#0c2c57',slope='#7db8f7')
+DARK=dict(top='#3d9bff',left='#ffffff',right='#1450a3',slant='#0d2f63',slope='#a3d0ff'); LIGHT=dict(top='#2f8ff5',left='#141c26',right='#1450a3',slant='#0a2850',slope='#8cc4ff')
 def svg(c,h=240):
-    K=path(); T=K[-1][0]; kt=';'.join(f'{k[0]/T:.4f}'.rstrip('0').rstrip('.') for k in K); cols=[fills(az,el,c) for _,az,el in K]; o=f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="-88 -88 176 176" width="{h}" height="{h}" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"><style>.s{{display:none}}@media(prefers-reduced-motion:reduce){{.s{{display:inline}}.a{{display:none}}}}</style><g class="a">'; still=''
+    K=path(); T=K[-1][0]; kt=';'.join(f'{k[0]/T:.4f}'.rstrip('0').rstrip('.') for k in K); cols=[fills(az,el,c) for _,az,el,_ in K]; o=f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="-92 -92 184 184" width="{h}" height="{h}" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"><style>.s{{display:none}}@media(prefers-reduced-motion:reduce){{.s{{display:inline}}.a{{display:none}}}}</style><g class="a">'; still=''
     n=lambda v:f'{v:.1f}'.removesuffix('.0').replace('-0.','-.').replace('-.0','0') if abs(v)>.05 else '0'
     for kind,pts in F:
-        d=['M'+' '.join(f'{n(a)} {n(b)}' for a,b in (proj(p,az,el) for p in pts))+'z' for _,az,el in K]; f=[k[kind] for k in cols]; an=lambda at,v:f'<animate attributeName="{at}" dur="{T:.2f}s" repeatCount="indefinite" keyTimes="{kt}" values="{";".join(v)}"/>'
+        d=['M'+' '.join(f'{n(a)} {n(b)}' for a,b in (proj(p,az,el,k) for p in pts))+'z' for _,az,el,k in K]; f=[k[kind] for k in cols]; an=lambda at,v:f'<animate attributeName="{at}" dur="{T:.2f}s" repeatCount="indefinite" keyTimes="{kt}" values="{";".join(v)}"/>'
         o+=f'<path color="{f[0]}" d="{d[0]}">'+an('d',d)+(an('color',f) if len(set(f))>1 else '')+'</path>'; still+=f'<path color="{f[0]}" d="{d[0]}"/>'
     return o+f'</g><g class="s">{still}</g></svg>\n'
 if __name__=='__main__':
