@@ -13,8 +13,6 @@ It beats LZ4 and Zstandard on **ratio, compression speed and decompression speed
 
 It covers one-shot, streaming and multithreaded compression, dictionaries, patches and checksums. IZC aims to be the codec you reach for by default.
 
-**This is an alpha of version 1.** Until the release, the format may still change: don't keep your only copy in it.
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/plots/decode-dark.svg">
   <img alt="Compression ratio against decompression speed for IZC, Zstandard, LZ4, ZXC, Brotli and zlib" src="bench/plots/decode-light.svg">
