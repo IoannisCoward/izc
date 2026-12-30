@@ -1,0 +1,11 @@
+/build*/
+/cmake-build-*/
+/CMakeUserPresets.json
+/corpus/
+/crash-*
+/leak-*
+/oom-*
+/slow-unit-*
+/timeout-*
+__pycache__/
+*.pyc

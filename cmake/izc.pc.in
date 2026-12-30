@@ -1,0 +1,6 @@
+Name: izc
+Description: @PROJECT_NAME@, compression built for decompression
+Version: @PROJECT_VERSION@
+Libs: -L@CMAKE_INSTALL_FULL_LIBDIR@ -lizc
+Libs.private: @CMAKE_THREAD_LIBS_INIT@
+Cflags: -I@CMAKE_INSTALL_FULL_INCLUDEDIR@
