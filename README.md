@@ -85,6 +85,8 @@ izc --train -o json.dict samples/*     # a dictionary for small files
 
 No dependencies. GCC, Clang or MSVC. Plain C where there is no kernel. Corrupt input is an error; it never reads or writes outside your buffers.
 
+Coming from Zstandard or LZ4? [PORTING.md](PORTING.md) has the matching calls and levels.
+
 ## Why it is fast
 
 - **Designed for wide modern CPUs**, to keep every execution unit busy.
