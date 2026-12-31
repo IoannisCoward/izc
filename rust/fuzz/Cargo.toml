@@ -1,0 +1,21 @@
+# Not published: cargo +nightly fuzz run decode
+[package]
+name = "fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+izc = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "decode"
+path = "targets/decode.rs"
+test = false
+bench = false
+
+[workspace]

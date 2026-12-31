@@ -1,0 +1,41 @@
+//! The C library, as far as tests need it.
+use std::{ffi::c_void, ptr::null, sync::Arc};
+
+#[repr(C)] pub struct Outcome { read: usize, written: usize, error: i32 }
+#[repr(C)] pub struct CStep { read: usize, size: usize, output: *const u8, done: bool, error: i32 }
+#[repr(C)] #[derive(Clone, Copy)] struct COptions { level: i32, entropy: i32, window: u32, block: u32, checksum: bool, dictionary: *const c_void, threads: u32 }
+unsafe extern "C" {
+    fn izc_bound(n: usize) -> usize;
+    fn izc_dictionary_new(p: *const u8, n: usize) -> *mut c_void; fn izc_dictionary_free(d: *mut c_void);
+    fn izc_train(to: *mut u8, room: usize, samples: *const u8, sizes: *const usize, n: usize) -> usize;
+    fn izc_encoder_new() -> *mut c_void; fn izc_encoder_free(e: *mut c_void); fn izc_encoder_run(e: *mut c_void, to: *mut u8, room: usize, p: *const u8, n: usize, o: COptions) -> Outcome;
+    fn izc_encoder_begin(e: *mut c_void, size: u64, o: COptions) -> i32; fn izc_encoder_push(e: *mut c_void, p: *const u8, n: usize, ending: i32) -> CStep;
+    fn izc_decoder_new() -> *mut c_void; fn izc_decoder_free(d: *mut c_void); fn izc_decoder_use(d: *mut c_void, x: *const c_void); fn izc_decoder_run(d: *mut c_void, to: *mut u8, room: usize, p: *const u8, n: usize) -> Outcome;
+    fn izc_decoder_reset(d: *mut c_void); fn izc_decoder_allow(d: *mut c_void, window: u32); fn izc_decoder_push(d: *mut c_void, p: *const u8, n: usize) -> CStep;
+}
+/// A dictionary, for both.
+pub struct Known { c: *mut c_void, pub rust: Arc<izc::Dictionary> }
+impl Known { pub fn new(p: &[u8]) -> Self { Known { c: unsafe { izc_dictionary_new(p.as_ptr(), p.len()) }, rust: Arc::new(izc::Dictionary::new(p).unwrap()) } } }
+impl Drop for Known { fn drop(&mut self) { unsafe { izc_dictionary_free(self.c) } } }
+fn options(o: &izc::Options, d: Option<&Known>) -> COptions { COptions { level: o.level, entropy: o.entropy as i32, window: o.window, block: o.block, checksum: o.checksum, dictionary: d.map_or(null(), |d| d.c), threads: o.threads } }
+unsafe fn part(s: &CStep) -> Vec<u8> { if s.size == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(s.output, s.size) }.to_vec() } }
+
+pub struct Encoder(*mut c_void);
+impl Encoder {
+    #[allow(clippy::new_without_default)] pub fn new() -> Self { Encoder(unsafe { izc_encoder_new() }) }
+    pub fn compress(&mut self, p: &[u8], o: &izc::Options, d: Option<&Known>) -> Vec<u8> { let mut v = vec![0; unsafe { izc_bound(p.len()) }]; let r = unsafe { izc_encoder_run(self.0, v.as_mut_ptr(), v.len(), p.as_ptr(), p.len(), options(o, d)) }; assert_eq!(r.error, 0); v.truncate(r.written); v }
+    pub fn begin(&mut self, size: Option<u64>, o: &izc::Options, d: Option<&Known>) { assert_eq!(unsafe { izc_encoder_begin(self.0, size.unwrap_or(u64::MAX), options(o, d)) }, 0) }
+    pub fn push(&mut self, p: &[u8], ending: izc::Ending) -> (usize, Vec<u8>, bool) { let s = unsafe { izc_encoder_push(self.0, p.as_ptr(), p.len(), ending as i32) }; assert_eq!(s.error, 0); (s.read, unsafe { part(&s) }, s.done) }
+}
+impl Drop for Encoder { fn drop(&mut self) { unsafe { izc_encoder_free(self.0) } } }
+pub struct Decoder(*mut c_void);
+impl Decoder {
+    #[allow(clippy::new_without_default)] pub fn new() -> Self { Decoder(unsafe { izc_decoder_new() }) }
+    pub fn set_dictionary(&mut self, d: Option<&Known>) { unsafe { izc_decoder_use(self.0, d.map_or(null(), |d| d.c)) } }
+    pub fn allow(&mut self, window: u32) { unsafe { izc_decoder_allow(self.0, window) } }
+    pub fn reset(&mut self) { unsafe { izc_decoder_reset(self.0) } }
+    pub fn decompress(&mut self, p: &[u8], to: &mut [u8]) -> Result<(usize, usize), i32> { let r = unsafe { izc_decoder_run(self.0, to.as_mut_ptr(), to.len(), p.as_ptr(), p.len()) }; if r.error == 0 { Ok((r.read, r.written)) } else { Err(r.error) } }
+    pub fn push(&mut self, p: &[u8]) -> Result<(usize, Vec<u8>, bool), i32> { let s = unsafe { izc_decoder_push(self.0, p.as_ptr(), p.len()) }; if s.error == 0 { Ok((s.read, unsafe { part(&s) }, s.done)) } else { Err(s.error) } }
+}
+impl Drop for Decoder { fn drop(&mut self) { unsafe { izc_decoder_free(self.0) } } }
+pub fn train(samples: &[&[u8]], room: usize) -> Vec<u8> { let (all, sizes) = (samples.concat(), samples.iter().map(|x| x.len()).collect::<Vec<_>>()); let mut v = vec![0; room]; let n = unsafe { izc_train(v.as_mut_ptr(), room, all.as_ptr(), sizes.as_ptr(), sizes.len()) }; v.truncate(n); v }

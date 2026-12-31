@@ -155,6 +155,38 @@ Decoding is bound by memory: 0.4–0.5 demand fills from L3 per command. If ever
 - Code tables that depend on the previous symbol. Lanes that each read a stretch of their own could know it for free, and entries have four bits left to name the next table. With 2, 4 or 8 tables for each stream, that saves 0.8%, 1.05% or 1.1% at level 12, two fifths of it in literals. But it takes two or three instructions more for each symbol, on top of four, in a loop that is 30–40% of decoding and has no register left. Knowing the true previous byte, which would tie literals to the execution of matches, saves 1.3%.
 - Assembling offsets with overlapping 4-byte stores and summing tokens eight at a time: decode −3 to −6%.
 
+## Rust
+
+`rust/` is the whole library again, with the same output, byte for byte: dictionaries, training, streams, threads, far copies, and inputs of any size. Of ARM it has only the portable code, which was never run there. `rust/compare` runs both on random inputs and settings, and on damaged frames.
+
+Unsafe code has to pay for itself, be easy to follow, and in the decoder be proven. Without the feature `fast`, the compiler forbids it altogether. With it, there are six places:
+
+| Unsafe | Why it is sound | Without it |
+|---|---|---|
+| the loop that copies literals and matches | proven by Kani | raw decoding −20 to −24% |
+| Huffman decoding in assembly | proven by Z3, of the machine code | entropy decoding −16 to −23% |
+| calls of functions compiled for a tier of processors | one macro, which asked for the same features | no vectors |
+| casts between vectors and arrays | plain bits of one size, checked when compiled | no vectors |
+| prefetches | they may take any address | levels 5–9 −6 to −8% |
+| comparing 16 bytes with SSE2, in the encoder | every x86-64 has it | levels 0–4 −10 to −23% |
+
+The first two are all that a hostile frame could reach through pointers.
+
+- **The loop** does the work of the one in C, step by step. A block's lengths and literals are added up once, a walk back from its end finds the first groups that surely have 32 bytes of output behind them, and for these the loop checks nothing but offsets. That is only sound if the sums are, over blocks of any length, so this is what `proofs.rs` proves, with Kani:
+  - The loops that add up are right, by induction. So is the walk back.
+  - A group with room for what its fields say stays in every stream and in the output, and ends where the sums say. This holds for each tier and layout, any state and any input.
+  - So the loop over groups always has that room, also by induction, and so does all that surrounds it. This starts from no more than what `Streams` asserts when it is made and executed.
+  - The vector code that finds offsets does what the plain one does. Eight instructions that Kani lacks have models, which a test holds against the processor.
+  - The safe code around the loop does not panic either.
+
+  `cargo kani -j 5` runs all 96 proofs in 23 minutes, with up to 5 GB each. The induction over groups is spelled out by hand in `walk_` and `careful_`, as Kani's own loop contracts ran out of time there. Streams and output are taken to be under 2^40 bytes.
+- **The assembly.** `proofs/twelve.py` runs the compiled instructions on symbols, once into the loop and once around it from any state that its invariant allows: each access is in the input, the output, the table or the frame, and registers and stack are given back. Twelve seconds.
+- Bugs planted in either are found. Neither proof covers compilers, processors, or panics in the safe code that reads headers and tables, where a panic is the worst that can happen. For that there is `fuzz/`, which also holds streams against whole frames, and for aliasing `cargo +nightly miri test`, which knows neither the assembly nor AVX-512.
+- A claimed size is not believed: `decompress` refuses more than 2^20 bytes for each of the frame's own before it takes memory, in C++ as well.
+- The rest is safe code: all that is the encoder's own, and whatever reads headers, tables or lengths.
+- Files decode as fast as in C, to 4% faster, when built for the processor; default builds are up to 5% slower, most at level 0. Entropy-coded frames of a few KB are up to 3% slower, 7% in default builds, raw ones up to 7% faster. The encoder is up to 18% slower, most at the fast levels.
+- Trusting what the fastest levels' table of positions holds, with a type of its own that lets nothing else in, makes levels −3 to 4 2–5% faster. That is not worth the first unsafe code in the encoder. Trusting the rows of levels 5–9: 1–2%.
+
 ## Open
 
 - Small messages at high levels. With dictionaries of 110 KB, Zstandard 19 makes messages of 1–4 KB 6–10% smaller than level 12. Offsets take two or three bytes where Zstandard spends bits.

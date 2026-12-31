@@ -1,0 +1,21 @@
+# Not published: checks this crate against the C library, on random inputs. SECONDS and SEED go for each test.
+[package]
+name = "compare"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["fast"]
+fast = ["izc/fast"]
+
+[dependencies]
+izc = { path = "..", default-features = false }
+
+[build-dependencies]
+cc = "1"
+
+[profile.test]
+opt-level = 3
+
+[workspace]

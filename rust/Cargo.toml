@@ -1,0 +1,28 @@
+[package]
+name = "izc"
+version = "1.0.0-alpha.1"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+description = "IZC compression, built for decompression"
+repository = "https://github.com/IoannisCoward/izc"
+
+[features]
+default = ["fast"]
+# Vector instructions, one loop with pointers and one in assembly. Without it, there is no unsafe code.
+fast = []
+
+[profile.release]
+debug = 1
+panic = "abort"
+codegen-units = 1
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[package.metadata.kani.flags]
+cbmc-args = ["--object-bits", "11"]
+[package.metadata.kani.unstable]
+stubbing = true
+loop-contracts = true
+unstable-options = true
