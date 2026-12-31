@@ -7,49 +7,48 @@
 
 <h3 align="center">Compression as it was meant to be</h3>
 
-IZC (IZ compression) is an LZ codec in one short C11 header that decodes at up to **20 GB/s on one core**.
+**IZC (IZ compression) is a codec built to be your default.**
 
-It beats LZ4 and Zstandard on **ratio, compression speed and decompression speed at once**. Without entropy coding it decodes on average about twice as fast as LZ4. With entropy coding it reaches Zstandard's ratios and decodes more than three times as fast.
-
-It covers one-shot, streaming and multithreaded compression, dictionaries, patches and checksums. IZC aims to be the codec you reach for by default.
-
-It has optimized kernels for x86-64 v2 (SSE4.1), v3 (AVX2) and v4 (AVX-512 with VBMI), picked at run time, and for ARM NEON.
-
-It is extensively tested on x86-64 and ARM, with compressor and decompressor both fuzzed and run under address and undefined-behaviour sanitizers.
+- **Speed.** Decodes at up to 20 GB/s on one core. Twice as fast as LZ4, or Zstandard's ratios at three times its speed.
+- **Safety.** Fuzzed and sanitized in C. In Rust, the decoder's two unsafe loops are [proven](DESIGN.md#rust) to stay in bounds.
+- **Ease.** One C11 header, no dependencies. Also for C++20, Rust and the command line.
+- **Features.** Streaming, threads, dictionaries, patches, checksums.
+- **Support.** Tuned for SSE4.1, AVX2, AVX-512 and NEON. Plain C everywhere else.
+- **Upkeep.** A documented format that stays readable, and someone whose job is to keep it that way.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/plots/decode-dark.svg">
-  <img alt="Compression ratio against decompression speed for IZC, Zstandard, LZ4, ZXC, misa77, Brotli and zlib" src="bench/plots/decode-light.svg">
+  <img alt="Compression ratio against decompression speed for IZC, Zstandard, LZ4, ZXC, misa77 and Brotli" src="bench/plots/decode-light.svg">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/plots/compress-dark.svg">
-  <img alt="Compression ratio against compression speed for IZC, Zstandard, LZ4, ZXC, misa77, Brotli and zlib" src="bench/plots/compress-light.svg">
+  <img alt="Compression ratio against compression speed for IZC, Zstandard, LZ4, ZXC, misa77 and Brotli" src="bench/plots/compress-light.svg">
 </picture>
 
 | | Ratio | Compress, MB/s | Decompress, GB/s |
 |---|---:|---:|---:|
 | ZXC 1 | 1.63 | 1180 | 16.3 |
-| **IZC, level −2** | **1.71** | **1867** | **19.0** |
+| **IZC, level −2** | **1.71** | **1950** | **18.8** |
 | LZ4 | 2.11 | 1150 | 7.5 |
-| **IZC, level 0** | **2.10** | **1208** | **16.0** |
+| **IZC, level 0** | **2.10** | **1231** | **15.4** |
 | misa77 3 | 2.35 | 226 | 18.2 |
-| **IZC, level 2** | **2.38** | **885** | **15.0** |
+| **IZC, level 2** | **2.37** | **868** | **15.3** |
 | LZ4 HC 9 | 2.72 | 67 | 7.2 |
-| **IZC, level 9** | **2.94** | **75** | **13.3** |
+| **IZC, level 9** | **2.91** | **71** | **13.6** |
 | ZXC 7 | 3.03 | 20 | 7.7 |
-| **IZC + light entropy, level 3** | **3.05** | **524** | **9.6** |
+| **IZC + light entropy, level 3** | **3.05** | **532** | **9.5** |
 | Zstandard 1 | 2.89 | 796 | 2.6 |
-| **IZC + entropy, level 1** | **2.91** | **807** | **7.3** |
+| **IZC + entropy, level 1** | **2.91** | **840** | **7.4** |
 | Zstandard 9 | 3.59 | 124 | 2.6 |
-| **IZC + entropy, level 7** | **3.62** | **131** | **7.6** |
+| **IZC + entropy, level 7** | **3.62** | **133** | **7.6** |
 | Zstandard 19 | 4.01 | 5 | 2.3 |
 | misa77 13 | 4.04 | 4 | 7.1 |
-| **IZC + entropy, level 12** | **4.09** | **8** | **7.1** |
+| **IZC + entropy, level 12** | **4.09** | **8** | **7.4** |
 
 Silesia on one core of a Ryzen 9 9950X, Clang `-O3 -march=native`. [Every level](LEVELS.md) · [raw data](bench/silesia.csv)
 
-**On ARM**, IZC decodes at 9.4 GB/s on a Graviton5, or 4.1 with entropy coding: 2.1× LZ4 and 2.1× Zstandard.
+**On ARM**, IZC decodes at 9.5 GB/s on a Graviton5, or 4.1 with entropy coding: 1.9× LZ4 and 2.2× Zstandard.
 
 ## Use it
 
@@ -76,6 +75,14 @@ find_package(izc CONFIG REQUIRED)  # or add_subdirectory(izc)
 target_link_libraries(app PRIVATE izc::izc)
 ```
 
+From Rust, with `izc = { git = "https://github.com/IoannisCoward/izc" }`:
+
+```rust
+let options = izc::Options { level: 9, entropy: izc::Entropy::Full, ..Default::default() };
+let packed = izc::compress(input, &options)?;
+let restored = izc::decompress(&packed)?;
+```
+
 Or from the command line, with the options you know from gzip and zstd:
 
 ```sh
@@ -86,7 +93,7 @@ izc -D v1.bin v2.bin                   # a patch against an older version
 izc --train -o json.dict samples/*     # a dictionary for small files
 ```
 
-No dependencies. GCC, Clang or MSVC. Plain C where there is no kernel. Corrupt input is an error; it never reads or writes outside your buffers.
+GCC, Clang or MSVC. Corrupt input is an error; it never reads or writes outside your buffers.
 
 Coming from Zstandard or LZ4? [PORTING.md](PORTING.md) has the matching calls and levels.
 

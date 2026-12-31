@@ -118,6 +118,17 @@ impl Row {
         while m != 0 { let i = first + m.trailing_zeros(); found[n & 15] = (p as u32).wrapping_sub(self.position[(if i < 12 { i } else { i - 12 }) as usize]) & 0xffffff; n += 1; m &= m - 1 }
         n
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", feature = "fast"))]
+    #[target_feature(enable = "neon")] #[inline]
+    pub fn find_in_order(&self, at: Place, p: usize, found: &mut [u32; 16]) -> usize {
+        use {crate::wide::cast, std::arch::aarch64::*};
+        // Newest first, with four mask bits for each.
+        let mask = |x: uint8x16_t| vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(x)))); let [a, b, c, tags]: [uint8x16_t; 4] = cast(*self); let first = self.newest;
+        let k = vaddq_u8(vdupq_n_u8(first as u8), cast(std::array::from_fn::<u8, 16, _>(|i| if i < 12 { i as u8 } else { 0 }))); let from = vminq_u8(k, vsubq_u8(k, vdupq_n_u8(12)));
+        let m = mask(vceqq_u8(vqtbl1q_u8(tags, from), vdupq_n_u8(at.tag))) & 0x111111111111; let mut m = m & (mask(vceqq_u8(vqtbl3q_u8(uint8x16x3_t(a, b, c), vorrq_u8(vshlq_n_u8::<2>(from), vdupq_n_u8(3))), vdupq_n_u8(at.next))) | m & m.wrapping_neg()); let mut n = 0;
+        while m != 0 { let i = first + m.trailing_zeros() / 4; found[n & 15] = (p as u32).wrapping_sub(self.position[(if i < 12 { i } else { i - 12 }) as usize]) & 0xffffff; n += 1; m &= m - 1 }
+        n
+    }
     #[cfg(all(target_arch = "x86_64", feature = "fast"))]
     #[target_feature(enable = "avx512f,avx512vl,avx512bw,popcnt")] #[inline]
     pub fn find_at_once(&self, at: Place, p: usize, found: &mut [u32; 16]) -> usize {
@@ -185,7 +196,8 @@ fn lazy<const LOOKS: usize, const STRIDE: usize, const ENOUGH: u32, const NEARBY
 macro_rules! matchers {
     ($($name:ident = greedy<$($x:tt),*>;)*) => { $(tiers!(fn $name(e: &mut Encoder, s: &mut [u8], src: Source<'_>, begin: usize, n: usize) -> usize { greedy::<$($x),*>(e, s, src, begin, n) });)* };
     ($($name:ident = lazy<$($x:tt),*>;)*) => { $(tiers!(fn $name(e: &mut Encoder, s: &mut [u8], src: Source<'_>, begin: usize, n: usize) -> usize {
-        3 => lazy::<$($x),*>(e, s, src, begin, n, |r, at, p, found| r.find_at_once(at, p, found)), 2 => lazy::<$($x),*>(e, s, src, begin, n, Row::find), _ => lazy::<$($x),*>(e, s, src, begin, n, Row::find)
+        3 => lazy::<$($x),*>(e, s, src, begin, n, |r, at, p, found| r.find_at_once(at, p, found)), 2 => lazy::<$($x),*>(e, s, src, begin, n, Row::find),
+        neon => lazy::<$($x),*>(e, s, src, begin, n, |r, at, p, found| r.find_in_order(at, p, found)), _ => lazy::<$($x),*>(e, s, src, begin, n, Row::find)
     });)* };
 }
 matchers! {

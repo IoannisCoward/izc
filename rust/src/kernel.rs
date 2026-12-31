@@ -34,7 +34,7 @@ macro_rules! layouts { ($s:ident, $out:ident, $state:ident, $f:path) => { { use 
     (SHORT, false) => f::<SHORT, false>($s, $out, $state), (LONG, false) => f::<LONG, false>($s, $out, $state), (UNPACKED, false) => f::<UNPACKED, false>($s, $out, $state), (_, false) => f::<SUBTRACTED, false>($s, $out, $state),
     (SHORT, _) => f::<SHORT, true>($s, $out, $state), (LONG, _) => f::<LONG, true>($s, $out, $state), (UNPACKED, _) => f::<UNPACKED, true>($s, $out, $state), _ => f::<SUBTRACTED, true>($s, $out, $state),
 } } } }
-tiers!(fn run(s: &Streams, out: &mut [u8], state: &mut State) -> bool { 3 => layouts!(s, out, state, x86::v4), 2 => layouts!(s, out, state, x86::v3), 1 => layouts!(s, out, state, x86::v2), _ => layouts!(s, out, state, portable) });
+tiers!(fn run(s: &Streams, out: &mut [u8], state: &mut State) -> bool { 3 => layouts!(s, out, state, fast::x86::v4), 2 => layouts!(s, out, state, fast::x86::v3), 1 => layouts!(s, out, state, fast::x86::v2), neon => layouts!(s, out, state, fast::arm::neon), _ => layouts!(s, out, state, portable) });
 /// The repeats, by their codes, a mask for codes, as no offset can exceed the window, and how much output there is.
 #[derive(Clone, Copy)]
 pub(crate) struct State { pub repeats: [u32; 2], pub window: u32, pub out: usize }
@@ -77,12 +77,14 @@ impl Portable {
         self.repeats = [a, b]; (codes, n as u64 | (f as u64) << 32)
     }
 }
-/// Where a group starts in the output and the literals, the near and the far bytes of the one after it, and the code before it.
+/// Where a group starts in the output and the literals, and the code before it. Offsets are resolved ahead: up to which group, where that one starts in
+/// the near and the far bytes, and in the output.
 #[derive(Clone, Copy)]
-struct Place { group: usize, at: usize, literals: usize, near: usize, far: usize, previous: u32 }
+#[cfg_attr(not(feature = "fast"), allow(dead_code))]
+struct Place { group: usize, at: usize, literals: usize, previous: u32, resolved: usize, near: usize, far: usize, ahead: usize }
 impl Place {
-    fn start(state: &State) -> Self { Place { group: 0, at: state.out, literals: 0, near: 0, far: 0, previous: state.repeats[0] | state.window } }
-    fn read(&mut self, bytes: u64) { self.near += bytes as u32 as usize; self.far += (bytes >> 32) as usize }
+    fn start(state: &State) -> Self { Place { group: 0, at: state.out, literals: 0, previous: state.repeats[0] | state.window, resolved: 0, near: 0, far: 0, ahead: state.out } }
+    fn read(&mut self, bytes: u64) { self.resolved += 1; self.near += bytes as u32 as usize; self.far += (bytes >> 32) as usize }
 }
 const fn size(layout: u32) -> usize { if layout >= UNPACKED { 8 } else { 4 } }
 /// A group with everything checked: by 16 literals and 32 bytes of a match, unless these are not all there.
@@ -110,38 +112,48 @@ fn portable<const LAYOUT: u32, const SMALL: bool>(s: &Streams, out: &mut [u8], s
     state.repeats = r.repeats; state.out = p.at; true
 }
 
-/// The loop, around what tiers do differently. A resolver turns classes, near and far codes into four codes and keeps the repeats; `fields`
-/// splits four tokens; `repeat` makes 32 bytes repeat after a code's offset. Offsets are resolved a group ahead, as their latency would otherwise show.
-#[cfg(all(target_arch = "x86_64", feature = "fast"))]
+/// The loop, around what tiers do differently. A resolver turns classes, near and far codes into four codes and keeps the repeats; `fields` splits
+/// four tokens, and `pair` takes a literal count and a length from that; `repeat` makes 32 bytes repeat after a code's offset. Offsets are resolved
+/// AHEAD groups early, as their latency would otherwise show. If that is more than one, `fetch` has their sources brought to the cache, and says
+/// how much a group writes.
+#[cfg(all(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon")), feature = "fast"))]
 macro_rules! kernel {
-    ($(#[$attribute:meta])* $name:ident, $run:ident, $walk:ident, $resolver:ident, $fields:expr, $repeat:expr) => {
+    ($(#[$attribute:meta])* $name:ident, $run:ident, $walk:ident, $resolver:ident, $ahead:literal, $fields:expr, $pair:expr, $repeat:expr, $fetch:expr) => {
         /// What moves from group to group. What is always true of it is what `is_at` in proofs.rs says.
-        struct $walk<const LAYOUT: u32, const SMALL: bool> { to: *mut u8, fields: *const u8, classes: *const u8, from: *const u8, near: *const u8, far: *const u8, previous: u32, r: $resolver, codes: __m128i, least: __m128i }
+        struct $walk<const LAYOUT: u32, const SMALL: bool> { to: *mut u8, fields: *const u8, from: *const u8, previous: u32, r: $resolver, queue: [Codes; $ahead], least: Codes, classes: *const u8, near: *const u8, far: *const u8, ahead: *const u8 }
         impl<const LAYOUT: u32, const SMALL: bool> $walk<LAYOUT, SMALL> {
             // Codes from here on are of offsets that the output has at a place.
             $(#[$attribute])* #[inline]
-            fn least(at: usize) -> __m128i { let bias = bias(SMALL) as usize; _mm_set1_epi32((bias - at.min(bias)) as i32) }
+            fn least(at: usize) -> Codes { let bias = bias(SMALL) as usize; $resolver::all_of((bias - at.min(bias)) as u32) }
             $(#[$attribute])* #[inline]
-            fn new(s: &Streams, low: *mut u8, p: &Place, r: $resolver, codes: __m128i) -> Self {
-                $walk { to: low.wrapping_add(p.at), fields: s.fields.bytes[size(LAYOUT) * p.group..].as_ptr(), classes: s.classes.bytes[p.group + 1..].as_ptr(), from: s.literals[p.literals..].as_ptr(), near: s.nears[p.near..].as_ptr(), far: s.fars[p.far..].as_ptr(), previous: p.previous, r, codes, least: Self::least(p.at) }
+            fn new(s: &Streams, low: *mut u8, p: &Place, r: $resolver, queue: [Codes; $ahead]) -> Self {
+                $walk { to: low.wrapping_add(p.at), fields: s.fields.bytes[size(LAYOUT) * p.group..].as_ptr(), from: s.literals[p.literals..].as_ptr(), previous: p.previous, r, queue, least: Self::least(p.at),
+                    classes: s.classes.bytes.as_ptr().wrapping_add(p.group + $ahead), near: s.nears[p.near..].as_ptr(), far: s.fars[p.far..].as_ptr(), ahead: low.wrapping_add(p.ahead) }
             }
             /// # Safety
             /// It is of these streams and this output.
             #[inline(always)] #[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
             unsafe fn place(&self, s: &Streams, low: *const u8) -> Place {
-                Place { group: self.classes.offset_from_unsigned(s.classes.bytes.as_ptr()) - 1, at: self.to.cast_const().offset_from_unsigned(low), literals: self.from.offset_from_unsigned(s.literals.as_ptr()), near: self.near.offset_from_unsigned(s.nears.as_ptr()), far: self.far.offset_from_unsigned(s.fars.as_ptr()), previous: self.previous }
+                let group = self.fields.offset_from_unsigned(s.fields.bytes.as_ptr()) / size(LAYOUT);
+                Place { group, at: self.to.cast_const().offset_from_unsigned(low), literals: self.from.offset_from_unsigned(s.literals.as_ptr()), previous: self.previous, resolved: (group + $ahead).min(s.classes.bytes.len()),
+                    near: self.near.offset_from_unsigned(s.nears.as_ptr()), far: self.far.offset_from_unsigned(s.fars.as_ptr()), ahead: self.ahead.addr().wrapping_sub(low.addr()) }
             }
-            /// Four commands, and the codes of the next four. False if an offset is from before the output.
+            /// Four commands, and the codes of a later four. False if an offset is from before the output.
             /// # Safety
-            /// There is another group behind this one, and 32 bytes of output, which starts at `low`.
+            /// There is another group behind this one, and 32 bytes of output, which starts at `low`. The last class is at `last`.
             $(#[$attribute])* #[inline] #[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
-            unsafe fn group(&mut self, low: *const u8) -> bool {
-                if self.r.less(self.codes, self.least) { self.least = Self::least(self.to.cast_const().offset_from_unsigned(low)); if self.r.less(self.codes, self.least) { return false } }
-                let bias = bias(SMALL) as usize; let f = if LAYOUT >= UNPACKED { u64::from_le_bytes(self.fields.cast::<[u8; 8]>().read()) } else { let f = $fields(self.fields.cast::<[u8; 4]>().read()); if LAYOUT == LONG { extend(f) } else { f } }; self.fields = self.fields.add(size(LAYOUT));
-                let (mut to, mut from, codes) = (self.to, self.from, self.codes);
-                let read; (self.codes, read) = self.r.step::<SMALL>(*self.classes, &*self.near.cast(), &*self.far.cast()); self.classes = self.classes.add(1); self.near = self.near.add(read as u32 as usize); self.far = self.far.add((read >> 32) as usize);
+            unsafe fn group(&mut self, low: *const u8, last: *const u8) -> bool {
+                let slot = self.classes.addr() % $ahead; let codes = self.queue[slot];
+                if self.r.less(codes, self.least) { self.least = Self::least(self.to.cast_const().offset_from_unsigned(low)); if self.r.less(codes, self.least) { return false } }
+                macro_rules! fields { ($at:expr) => { { let at: *const u8 = $at; if LAYOUT >= UNPACKED { u64::from_le_bytes(at.cast::<[u8; 8]>().read()) } else { $fields(at.cast::<[u8; 4]>().read()) } } } }
+                let bias = bias(SMALL) as usize; let f = fields!(self.fields); let (mut to, mut from) = (self.to, self.from);
+                if $ahead == 1 || self.classes <= last {
+                    let read; (self.queue[slot], read) = self.r.step::<SMALL>(*self.classes, &*self.near.cast(), &*self.far.cast()); self.near = self.near.add(read as u32 as usize); self.far = self.far.add((read >> 32) as usize);
+                    if $ahead > 1 && self.classes < last { self.ahead = self.ahead.wrapping_add($fetch(self.ahead.wrapping_sub(bias), self.queue[slot], fields!(self.fields.add($ahead * size(LAYOUT))))) }
+                }
+                self.classes = self.classes.wrapping_add(1); self.fields = self.fields.add(size(LAYOUT));
                 macro_rules! one { ($i:literal) => {
-                    let x = f >> (16 * $i); let (count, length) = ((x >> 8) as u8 as usize, x as u8 as usize); let code = self.r.lane::<$i>(codes);
+                    let (count, length): (usize, usize) = $pair(f, $i); let code = self.r.lane::<$i>(codes);
                     if LAYOUT == SHORT { to.cast::<[u8; 8]>().write(from.cast::<[u8; 8]>().read()) }
                     else {
                         let mut x = from.cast::<[u8; 16]>().read();
@@ -159,22 +171,27 @@ macro_rules! kernel {
         /// # Safety
         /// `p` is where the groups before it lead, and the groups before `sure` have 32 bytes of output behind them.
         $(#[$attribute])* #[inline(never)] #[allow(unsafe_code)]
-        unsafe fn $run<const LAYOUT: u32, const SMALL: bool>(s: &Streams, sure: usize, out: &mut [u8], (p, r, next): (&mut Place, &mut $resolver, &mut __m128i)) {
+        unsafe fn $run<const LAYOUT: u32, const SMALL: bool>(s: &Streams, sure: usize, out: &mut [u8], (p, r, queue): (&mut Place, &mut $resolver, &mut [Codes; $ahead])) {
             if LAYOUT == SUBTRACTED && p.at < (bias(SMALL) - p.previous).max(16) as usize { return }
-            let low = out.as_mut_ptr(); let mut walk = $walk::<LAYOUT, SMALL>::new(s, low, p, *r, *next); let end = s.classes.bytes[sure..].as_ptr();
-            // SAFETY: classes are one ahead, so these are the groups before `sure`.
-            while walk.classes <= end && unsafe { walk.group(low) } {}
+            let low = out.as_mut_ptr(); let mut walk = $walk::<LAYOUT, SMALL>::new(s, low, p, *r, *queue); let last: *const u8 = &s.classes.bytes[s.classes.bytes.len() - 1]; let end = s.classes.bytes.as_ptr().wrapping_add(sure + $ahead);
+            // SAFETY: classes are that many ahead, so these are the groups before `sure`.
+            while walk.classes < end && unsafe { walk.group(low, last) } {}
             // SAFETY: it has only moved within them.
-            (*p, *r, *next) = (unsafe { walk.place(s, low) }, walk.r, walk.codes);
+            (*p, *r, *queue) = (unsafe { walk.place(s, low) }, walk.r, walk.queue);
         }
         $(#[$attribute])*
-        pub(super) fn $name<const LAYOUT: u32, const SMALL: bool>(s: &Streams, out: &mut [u8], state: &mut State) -> bool {
+        pub fn $name<const LAYOUT: u32, const SMALL: bool>(s: &Streams, out: &mut [u8], state: &mut State) -> bool {
             let mut r = $resolver::new(state.repeats, state.window); let mut p = Place::start(state); let sure = sure::<LAYOUT>(s, out.len() - state.out);
-            loop {
-                let (mut next, read) = r.step::<SMALL>(s.classes.bytes[p.group], piece(s.nears, p.near).unwrap(), piece(s.fars, p.far).unwrap()); p.read(read);
+            let groups = s.classes.bytes.len(); let mut queue = [$resolver::all_of(0); $ahead]; let slot = |g: usize| s.classes.bytes.as_ptr().addr().wrapping_add(g) % $ahead;
+            while p.group < groups {
+                while p.resolved < (p.group + $ahead).min(groups) {
+                    let (codes, read) = r.step::<SMALL>(s.classes.bytes[p.resolved], piece(s.nears, p.near).unwrap(), piece(s.fars, p.far).unwrap()); queue[slot(p.resolved)] = codes;
+                    if $ahead > 1 { let x = group(s.fields.bytes, size(LAYOUT) * p.resolved); p.ahead = p.ahead.wrapping_add($fetch(out.as_ptr().wrapping_add(p.ahead).wrapping_sub(bias(SMALL) as usize), codes, if LAYOUT >= UNPACKED { u64::from_le_bytes(x) } else { $fields(*x.first_chunk().unwrap()) })) }
+                    p.read(read);
+                }
                 // SAFETY: `careful` and `run` leave `p` where the groups before it lead, and `sure` counts on nothing but the sums.
-                #[allow(unsafe_code)] if p.group < sure { unsafe { $run::<LAYOUT, SMALL>(s, sure, out, (&mut p, &mut r, &mut next)) } }
-                if !careful::<LAYOUT, SMALL>(s, out, r.all(next), &mut p) { return false } if p.group == s.classes.bytes.len() { break }
+                #[allow(unsafe_code)] if p.group < sure { unsafe { $run::<LAYOUT, SMALL>(s, sure, out, (&mut p, &mut r, &mut queue)) } }
+                if !careful::<LAYOUT, SMALL>(s, out, r.all(queue[slot(p.group)]), &mut p) { return false }
             }
             state.repeats = r.repeats(); state.out = p.at; true
         }
@@ -183,11 +200,13 @@ macro_rules! kernel {
 
 /// A class byte fixes where four offsets, and the repeats after them, come from. Control bytes index { 16 far bytes | the repeats, 3 bytes each,
 /// 0, 255 | 8 near bytes }; the output is { four codes | next repeats }. The last two words say how many near and far bytes were read.
-#[cfg(all(target_arch = "x86_64", feature = "fast"))]
-mod x86 {
+#[cfg(all(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon")), feature = "fast"))]
+mod fast {
     use super::*;
-    use std::arch::x86_64::*;
     use crate::wide::cast;
+    #[cfg(kani)]
+    #[macro_use]
+    pub mod proofs { include!("proofs.rs"); }
 
     fn total(fields: u64) -> usize { fields.to_le_bytes().iter().map(|&x| x as usize).sum() }
     /// How many of the first groups have 32 bytes of output behind them, and another group.
@@ -220,47 +239,101 @@ mod x86 {
     // By the last five bits of a code: how 32 bytes go on that repeat after its offset. 0 is for 32 and more.
     static SPREADS: Aligned<[[u8; 32]; 32]> = Aligned({ let mut all = [[0; 32]; 32]; let mut o = 0; while o < 32 { let mut i = 0; while i < 32 { all[o][i] = (i % (32 - o)) as u8; i += 1 } o += 1 } all });
 
-    #[target_feature(enable = "sse4.1")] #[inline]
-    fn half(x: __m128i, y: __m128i, index: __m128i) -> __m128i { _mm_or_si128(_mm_shuffle_epi8(x, _mm_adds_epu8(index, _mm_set1_epi8(0x70))), _mm_shuffle_epi8(y, _mm_sub_epi8(index, _mm_set1_epi8(16)))) }
-    #[target_feature(enable = "sse4.1")] #[inline]
-    fn pick2(x: __m128i, y: __m128i, index: &[u8; 32]) -> (__m128i, __m128i) { let [a, b]: [__m128i; 2] = cast(*index); (half(x, y, a), half(x, y, b)) }
-    #[target_feature(enable = "avx2")] #[inline]
-    fn pick3(x: __m128i, y: __m128i, index: &[u8; 32]) -> (__m128i, __m128i) {
-        let (x, y, i) = (_mm256_broadcastsi128_si256(x), _mm256_broadcastsi128_si256(y), cast(*index));
-        let r = _mm256_or_si256(_mm256_shuffle_epi8(x, _mm256_adds_epu8(i, _mm256_set1_epi8(0x70))), _mm256_shuffle_epi8(y, _mm256_sub_epi8(i, _mm256_set1_epi8(16)))); (_mm256_castsi256_si128(r), _mm256_extracti128_si256(r, 1))
-    }
-    #[target_feature(enable = "avx512vl,avx512vbmi")] #[inline]
-    fn pick4(x: __m128i, y: __m128i, index: &[u8; 32]) -> (__m128i, __m128i) { let r = _mm256_permutexvar_epi8(cast(*index), _mm256_set_m128i(y, x)); (_mm256_castsi256_si128(r), _mm256_extracti128_si256(r, 1)) }
-    #[target_feature(enable = "bmi2")] #[inline]
-    fn deposit(tokens: [u8; 4]) -> u64 { _pdep_u64(u64::from(u32::from_le_bytes(tokens)), 0x71f071f071f071f) }
+    #[cfg(target_arch = "x86_64")]
+    pub(super) mod x86 {
+        use super::*;
+        use std::arch::x86_64::*;
+        pub type Codes = __m128i;
 
-    macro_rules! tier {
-        ($name:ident, $run:ident, $walk:ident, $resolver:ident, $pick:ident, $fields:expr, $features:literal) => {
-            #[derive(Clone, Copy)]
-            struct $resolver { carry: __m128i, window: __m128i }
-            impl $resolver {
-                #[target_feature(enable = $features)] #[inline] fn new(r: [u32; 2], window: u32) -> Self { $resolver { carry: cast::<[u8; 16], _>((u128::from(r[0]) | u128::from(r[1]) << 24 | 0xff << 56).to_le_bytes()), window: _mm_set1_epi32(window as i32) } }
-                #[target_feature(enable = $features)] #[inline] fn lane<const I: i32>(&self, codes: __m128i) -> u32 { _mm_extract_epi32::<I>(codes) as u32 }
-                #[target_feature(enable = $features)] #[inline] fn less(&self, codes: __m128i, least: __m128i) -> bool { _mm_movemask_epi8(_mm_cmpgt_epi32(least, codes)) != 0 }
-                fn all(&self, codes: __m128i) -> [u32; 4] { let c: [u8; 16] = cast(codes); std::array::from_fn(|i| u32::from_le_bytes(c[4 * i..4 * i + 4].try_into().unwrap())) }
-                #[target_feature(enable = $features)] #[inline]
-                fn step<const SMALL: bool>(&mut self, class: u8, nears: &[u8; 8], fars: &[u8; 16]) -> (__m128i, u64) {
-                    let control = &CONTROLS.0[SMALL as usize][class as usize]; let (codes, carry) = $pick(cast(*fars), _mm_insert_epi64(self.carry, i64::from_le_bytes(*nears), 1), control);
-                    self.carry = carry; (_mm_or_si128(codes, self.window), u64::from_le_bytes(*control.last_chunk().unwrap()))
+        #[target_feature(enable = "sse4.1")] #[inline]
+        fn half(x: __m128i, y: __m128i, index: __m128i) -> __m128i { _mm_or_si128(_mm_shuffle_epi8(x, _mm_adds_epu8(index, _mm_set1_epi8(0x70))), _mm_shuffle_epi8(y, _mm_sub_epi8(index, _mm_set1_epi8(16)))) }
+        #[target_feature(enable = "sse4.1")] #[inline]
+        fn pick2(x: __m128i, y: __m128i, index: &[u8; 32]) -> (__m128i, __m128i) { let [a, b]: [__m128i; 2] = cast(*index); (half(x, y, a), half(x, y, b)) }
+        #[target_feature(enable = "avx2")] #[inline]
+        fn pick3(x: __m128i, y: __m128i, index: &[u8; 32]) -> (__m128i, __m128i) {
+            let (x, y, i) = (_mm256_broadcastsi128_si256(x), _mm256_broadcastsi128_si256(y), cast(*index));
+            let r = _mm256_or_si256(_mm256_shuffle_epi8(x, _mm256_adds_epu8(i, _mm256_set1_epi8(0x70))), _mm256_shuffle_epi8(y, _mm256_sub_epi8(i, _mm256_set1_epi8(16)))); (_mm256_castsi256_si128(r), _mm256_extracti128_si256(r, 1))
+        }
+        #[target_feature(enable = "avx512vl,avx512vbmi")] #[inline]
+        fn pick4(x: __m128i, y: __m128i, index: &[u8; 32]) -> (__m128i, __m128i) { let r = _mm256_permutexvar_epi8(cast(*index), _mm256_set_m128i(y, x)); (_mm256_castsi256_si128(r), _mm256_extracti128_si256(r, 1)) }
+        #[target_feature(enable = "bmi2")] #[inline]
+        fn deposit(tokens: [u8; 4]) -> u64 { _pdep_u64(u64::from(u32::from_le_bytes(tokens)), 0x71f071f071f071f) }
+
+        macro_rules! tier {
+            ($name:ident, $run:ident, $walk:ident, $resolver:ident, $pick:ident, $fields:expr, $features:literal) => {
+                #[derive(Clone, Copy)]
+                struct $resolver { carry: __m128i, window: __m128i }
+                impl $resolver {
+                    #[target_feature(enable = $features)] #[inline] fn new(r: [u32; 2], window: u32) -> Self { $resolver { carry: cast::<[u8; 16], _>((u128::from(r[0]) | u128::from(r[1]) << 24 | 0xff << 56).to_le_bytes()), window: _mm_set1_epi32(window as i32) } }
+                    #[target_feature(enable = $features)] #[inline] fn all_of(code: u32) -> Codes { _mm_set1_epi32(code as i32) }
+                    #[target_feature(enable = $features)] #[inline] fn lane<const I: i32>(&self, codes: __m128i) -> u32 { _mm_extract_epi32::<I>(codes) as u32 }
+                    #[target_feature(enable = $features)] #[inline] fn less(&self, codes: __m128i, least: __m128i) -> bool { _mm_movemask_epi8(_mm_cmpgt_epi32(least, codes)) != 0 }
+                    fn all(&self, codes: __m128i) -> [u32; 4] { cast(codes) }
+                    #[target_feature(enable = $features)] #[inline]
+                    fn step<const SMALL: bool>(&mut self, class: u8, nears: &[u8; 8], fars: &[u8; 16]) -> (__m128i, u64) {
+                        let control = &CONTROLS.0[SMALL as usize][class as usize]; let (codes, carry) = $pick(cast(*fars), _mm_insert_epi64(self.carry, i64::from_le_bytes(*nears), 1), control);
+                        self.carry = carry; (_mm_or_si128(codes, self.window), u64::from_le_bytes(*control.last_chunk().unwrap()))
+                    }
+                    fn repeats(&self) -> [u32; 2] { let c = u128::from_le_bytes(cast::<_, [u8; 16]>(self.carry)); [c as u32 & CODES, (c >> 24) as u32 & CODES] }
                 }
-                fn repeats(&self) -> [u32; 2] { let c = u128::from_le_bytes(cast::<_, [u8; 16]>(self.carry)); [c as u32 & CODES, (c >> 24) as u32 & CODES] }
-            }
-            kernel!(#[target_feature(enable = $features)] $name, $run, $walk, $resolver, $fields, |x: [u8; 32], code: u32| { let x = x.as_chunks::<16>().0; let (a, b) = $pick(cast(x[0]), cast(x[1]), &SPREADS.0[(code.saturating_sub(CODES - 31) & 31) as usize]); let mut r = [0; 32]; r[..16].copy_from_slice(&cast::<_, [u8; 16]>(a)); r[16..].copy_from_slice(&cast::<_, [u8; 16]>(b)); r });
-        };
+                kernel!(#[target_feature(enable = $features)] $name, $run, $walk, $resolver, 1, |x| if LAYOUT == LONG { extend($fields(x)) } else { $fields(x) }, |f: u64, i: u32| ((f >> (16 * i + 8)) as u8 as usize, (f >> (16 * i)) as u8 as usize), |x: [u8; 32], code: u32| { let x = x.as_chunks::<16>().0; let (a, b) = $pick(cast(x[0]), cast(x[1]), &SPREADS.0[(code.saturating_sub(CODES - 31) & 31) as usize]); let mut r = [0; 32]; r[..16].copy_from_slice(&cast::<_, [u8; 16]>(a)); r[16..].copy_from_slice(&cast::<_, [u8; 16]>(b)); r }, |_, _, _| 0);
+            };
+        }
+        tier!(v2, run2, Walk2, Sse, pick2, spread, "sse4.1,popcnt");
+        tier!(v3, run3, Walk3, Avx2, pick3, deposit, "avx2,bmi1,bmi2,lzcnt,popcnt");
+        tier!(v4, run4, Walk4, Vbmi, pick4, deposit, "avx2,bmi1,bmi2,lzcnt,popcnt,avx512f,avx512vl,avx512bw,avx512dq,avx512vbmi,avx512vbmi2");
+        #[cfg(kani)] mod proofs { use {super::*, fast::proofs::*}; tiers_! { v2_ Sse Walk2 run2 v2 1 [0]; v3_ Avx2 Walk3 run3 v3 1 [0]; v4_ Vbmi Walk4 run4 v4 1 [0]; } }
     }
-    tier!(v2, run2, Walk2, Sse, pick2, spread, "sse4.1,popcnt");
-    tier!(v3, run3, Walk3, Avx2, pick3, deposit, "avx2,bmi1,bmi2,lzcnt,popcnt");
-    tier!(v4, run4, Walk4, Vbmi, pick4, deposit, "avx2,bmi1,bmi2,lzcnt,popcnt,avx512f,avx512vl,avx512bw,avx512dq,avx512vbmi,avx512vbmi2");
 
-    #[cfg(kani)]
-    pub mod proofs { include!("proofs.rs"); }
+    #[cfg(any(target_arch = "aarch64", kani))]
+    pub(super) mod arm {
+        use super::*;
+        #[cfg(not(kani))] use {crate::wide::prefetch_at, std::arch::aarch64::*};
+        #[cfg(kani)] use super::models::neon::*;
+        pub type Codes = uint32x4_t;
+
+        #[derive(Clone, Copy)]
+        struct Neon { carry: uint64x2_t, window: uint32x4_t }
+        impl Neon {
+            #[cfg_attr(not(kani), target_feature(enable = "neon"))] #[inline] fn new(r: [u32; 2], window: u32) -> Self { Neon { carry: vdupq_n_u64(u64::from(r[0]) | u64::from(r[1]) << 24 | 0xff << 56), window: vdupq_n_u32(window) } }
+            #[cfg_attr(not(kani), target_feature(enable = "neon"))] #[inline] fn all_of(code: u32) -> Codes { vdupq_n_u32(code) }
+            #[cfg_attr(not(kani), target_feature(enable = "neon"))] #[inline] fn lane<const I: i32>(&self, codes: Codes) -> u32 { vgetq_lane_u32::<I>(codes) }
+            #[cfg_attr(not(kani), target_feature(enable = "neon"))] #[inline] fn less(&self, codes: Codes, least: Codes) -> bool { vmaxvq_u32(vcltq_u32(codes, least)) != 0 }
+            #[cfg_attr(not(kani), target_feature(enable = "neon"))] fn all(&self, codes: Codes) -> [u32; 4] { cast(codes) }
+            #[cfg_attr(not(kani), target_feature(enable = "neon"))] #[inline]
+            fn step<const SMALL: bool>(&mut self, class: u8, nears: &[u8; 8], fars: &[u8; 16]) -> (Codes, u64) {
+                let control = &CONTROLS.0[SMALL as usize][class as usize]; let [low, high]: [uint8x16_t; 2] = cast(*control); let from = uint8x16x2_t(cast(*fars), cast(vsetq_lane_u64::<1>(u64::from_le_bytes(*nears), self.carry)));
+                self.carry = cast(vqtbl2q_u8(from, high)); (vorrq_u32(cast(vqtbl2q_u8(from, low)), self.window), u64::from_le_bytes(*control.last_chunk().unwrap()))
+            }
+            #[cfg_attr(not(kani), target_feature(enable = "neon"))] fn repeats(&self) -> [u32; 2] { let c = vgetq_lane_u64::<0>(self.carry); [c as u32 & CODES, (c >> 24) as u32 & CODES] }
+        }
+        // Lengths, and literal counts above them, a byte each.
+        #[inline(always)]
+        fn tokens(x: [u8; 4], long: bool) -> u64 { let f = u32::from_le_bytes(x); let more = if long { (!((f & 0x1f1f1f1f) + 0x1f1f1f1f) & 0x20202020) >> 2 } else { 0 }; u64::from(f & 0x1f1f1f1f) | u64::from(f >> 5 & 0x07070707 | more) << 32 }
+        #[inline(always)]
+        fn pair<const LAYOUT: u32>(f: u64, i: u32) -> (usize, usize) { if LAYOUT >= UNPACKED { ((f >> (16 * i + 8)) as u8 as usize, (f >> (16 * i)) as u8 as usize) } else { ((f >> (8 * i + 32)) as u8 as usize, (f >> (8 * i)) as u8 as usize) } }
+        #[cfg_attr(not(kani), target_feature(enable = "neon"))] #[inline]
+        fn repeat(x: [u8; 32], code: u32) -> [u8; 32] { let ([a, b], [i, j]): ([uint8x16_t; 2], [uint8x16_t; 2]) = (cast(x), cast(SPREADS.0[(code.saturating_sub(CODES - 31) & 31) as usize])); cast([vqtbl2q_u8(uint8x16x2_t(a, b), i), vqtbl2q_u8(uint8x16x2_t(a, b), j)]) }
+        // A match starts where its command ends, less its length. The products are running sums. Proofs know no more of it than that a group writes something.
+        #[cfg(kani)] fn fetch<const LAYOUT: u32>(_: *const u8, _: Codes, _: u64) -> usize { kani::any_where(|&n| n <= 4 * (31 + 23)) }
+        #[cfg(not(kani))]
+        #[cfg_attr(not(kani), target_feature(enable = "neon"))] #[inline]
+        fn fetch<const LAYOUT: u32>(to: *const u8, codes: Codes, f: u64) -> usize {
+            let (starts, all) = if LAYOUT >= UNPACKED { let low = 0xff00ff00ff00ff; let (lengths, counts) = (f & low, f >> 8 & low); let ends = (lengths + counts).wrapping_mul(0x1000100010001); (vcreate_u16(ends - lengths), ends >> 48) }
+                else { let (lengths, counts) = (f as u32, (f >> 32) as u32); let ends = (lengths + counts).wrapping_mul(0x1010101); (vget_low_u16(vmovl_u8(vcreate_u8(u64::from(ends - lengths)))), u64::from(ends >> 24)) };
+            let at: [u32; 4] = cast(vaddw_u16(codes, starts)); for at in at { prefetch_at(to.wrapping_add(at as usize)) } all as usize
+        }
+        macro_rules! neon { ($name:ident, $run:ident, $walk:ident, $ahead:literal) => { kernel!(#[cfg_attr(not(kani), target_feature(enable = "neon"))] $name, $run, $walk, Neon, $ahead, |x| tokens(x, LAYOUT == LONG), pair::<LAYOUT>, repeat, fetch::<LAYOUT>); } }
+        neon!(near, run_near, WalkNear, 1);
+        neon!(far, run_far, WalkFar, 16);
+        /// Cores with a slow last cache would otherwise wait for a third of the time. But with fewer than three far offsets in sixteen commands, that is wasted work.
+        #[cfg_attr(not(kani), target_feature(enable = "neon"))]
+        pub fn neon<const LAYOUT: u32, const SMALL: bool>(s: &Streams, out: &mut [u8], state: &mut State) -> bool { if SMALL || LAYOUT < UNPACKED && 4 * s.classes.count[3] < 3 * s.classes.bytes.len() { near::<LAYOUT, SMALL>(s, out, state) } else { far::<LAYOUT, SMALL>(s, out, state) } }
+        #[cfg(kani)] mod proofs { use {super::*, fast::proofs::*}; tiers_! { near_ Neon WalkNear run_near near 1 [0]; far_ Neon WalkFar run_far far 16 [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15]; } }
+    }
+
     #[cfg(any(kani, test))]
-    mod models { use super::*; include!("models.rs"); }
+    mod models { include!("models.rs"); }
 }
 
 // A token's length and literal count: `more` than it says if those bits are all zero.
@@ -269,13 +342,13 @@ fn token(x: &u8, bits: u8, more: u8) -> [u8; 2] { [x & 31, (x >> 5) + if x & bit
 // All of them, and their sums. In entropy blocks the token 0 has 16 literals.
 tiers!(fn unpack(tokens: &[u8], fields: &mut [[u8; 2]]) -> (usize, usize) {
     let (mut literals, mut matched, fields) = (0, 0, &mut fields[..tokens.len()]);
-    #[cfg_attr(kani, kani::loop_modifies(&literals, &matched, &fields[..]))] #[cfg_attr(kani, kani::loop_invariant(x86::proofs::summed(kani::index, literals, matched) && x86::proofs::wrote(kani::index, fields)))]
+    #[cfg_attr(kani, kani::loop_modifies(&literals, &matched, &fields[..]))] #[cfg_attr(kani, kani::loop_invariant(fast::proofs::summed(kani::index, literals, matched) && fast::proofs::wrote(kani::index, fields)))]
     for (i, x) in tokens.iter().enumerate() { let [length, count] = token(x, 255, 16); fields[i] = [length, count]; matched += u32::from(length); literals += u32::from(count) }
     (literals as usize, matched as usize)
 });
 tiers!(fn sum(tokens: &[u8], more: u8) -> (usize, usize) {
     let (mut literals, mut matched) = (0, 0);
-    #[cfg_attr(kani, kani::loop_invariant(x86::proofs::summed(kani::index, literals, matched)))]
+    #[cfg_attr(kani, kani::loop_invariant(fast::proofs::summed(kani::index, literals, matched)))]
     for x in tokens.iter() { let [length, count] = token(x, 31, more); matched += u32::from(length); literals += u32::from(count) }
     (literals as usize, matched as usize)
 });
@@ -284,7 +357,7 @@ tiers!(fn sum(tokens: &[u8], more: u8) -> (usize, usize) {
 fn kinds(class: &u8) -> (u32, u32, u32) { let (low, high) = (class & 0x55, class >> 1 & 0x55); ((low & !high).count_ones(), (high & !low).count_ones(), (high & low).count_ones()) }
 tiers!(fn count_classes(classes: &[u8]) -> [usize; 3] {
     let (mut a, mut b, mut c) = (0, 0, 0);
-    #[cfg_attr(kani, kani::loop_invariant(x86::proofs::counted(kani::index, a, b, c)))]
+    #[cfg_attr(kani, kani::loop_invariant(fast::proofs::counted(kani::index, a, b, c)))]
     for x in classes.iter() { let (x, y, z) = kinds(x); a += x; b += y; c += z }
     [a as usize, b as usize, c as usize]
 });

@@ -63,7 +63,7 @@ Training picks segments of the samples by how many samples share their eight-byt
 
 **MSVC** gets the same kernels from the same text, as everything but Huffman decoding is written with intrinsics. It has no assembly for x86-64, so Huffman lanes are decoded in C there, six at a time, with `lzcnt` and `shrx` from v3 on: `bsr` alone made that several times slower. On an EPYC 7763 it decodes raw frames as fast as Clang does and entropy-coded ones 14–22% slower. It vectorizes few loops by itself, so those that matter use intrinsics. Clang for Windows gets everything. No name in the header may be one that `windows.h` defines, such as `small`.
 
-**NEON, by a different schedule.** ARM cores wait longer for their last-level cache and look less far ahead, so that kernel resolves offsets sixteen groups early and prefetches them. Resolving and copying share one loop, because each uses cycles the other leaves idle. In raw blocks that gains 31% at level 6 and 2% at level 1 on a Neoverse N2, over one group ahead; a V3, with three times the cache, gains nothing at level 6 and loses 8% at level 1. On an N2, 16 to 48 groups are alike; on Graviton3, 4 and 5, sixteen are the best or within 3% of it, and without prefetching level 6 is 13–21% slower. Where matches are mostly near, all that is wasted work: raw blocks with fewer than three far offsets in sixteen commands use a second kernel that resolves one group ahead, in 18.6 instructions per command instead of 28.8. It is 3–5% faster on Graviton4 and 2–10% on Graviton5 at levels −3 to 1. Huffman lanes are inline assembly: all twelve fit in registers, but Clang spills them and gets half the speed.
+**NEON, by a different schedule.** ARM cores wait longer for their last-level cache and look less far ahead, so that kernel resolves offsets sixteen groups early and prefetches them. Resolving and copying share one loop, because each uses cycles the other leaves idle. In raw blocks that gains 31% at level 6 and 2% at level 1 on a Neoverse N2, over one group ahead; a V3, with three times the cache, gains nothing at level 6 and loses 8% at level 1. On an N2, 16 to 48 groups are alike; on Graviton3, 4 and 5, sixteen are the best or within 3% of it, and without prefetching level 6 is 13–21% slower. Where matches are mostly near, all that is wasted work: raw blocks with fewer than three far offsets in sixteen commands use a second kernel that resolves one group ahead, in 18.6 instructions per command instead of 28.8. It is 3–5% faster on Graviton4 and 2–10% on Graviton5 at levels −3 to 1. All small frames use it too, which makes entropy-coded ones of 64 KB 6–8% faster. Huffman lanes are inline assembly: all twelve fit in registers, but Clang spills them and gets half the speed.
 
 **No SVE.** Compilers gain nothing from it, neither from the 256-bit vectors of Graviton3 nor from SVE2's 128 bits on Graviton4 and 5. The one candidate for hand-written code was Huffman decoding with gathers, which has registers for 24 or 36 lanes. At best it takes 37%, 46% and 72% longer than the scalar loop on Graviton3, 4 and 5.
 
@@ -157,38 +157,38 @@ Decoding is bound by memory: 0.4–0.5 demand fills from L3 per command. If ever
 
 ## Rust
 
-`rust/` is the whole library again, with the same output, byte for byte: dictionaries, training, streams, threads, far copies, and inputs of any size. Of ARM it has only the portable code, which was never run there. `rust/compare` runs both on random inputs and settings, and on damaged frames.
+`rust/` is the whole library again, with the same output, byte for byte: dictionaries, training, streams, threads, far copies, and inputs of any size. It has the same kernels for x86-64 and NEON. `rust/compare` runs both on random inputs and settings, and on damaged frames.
 
 Unsafe code has to pay for itself, be easy to follow, and in the decoder be proven. Without the feature `fast`, the compiler forbids it altogether. With it, there are six places:
 
 | Unsafe | Why it is sound | Without it |
 |---|---|---|
-| the loop that copies literals and matches | proven by Kani | raw decoding −20 to −24% |
+| the loop that copies literals and matches, one for all tiers | proven by Kani | raw decoding −20 to −24% |
 | Huffman decoding in assembly | proven by Z3, of the machine code | entropy decoding −16 to −23% |
 | calls of functions compiled for a tier of processors | one macro, which asked for the same features | no vectors |
 | casts between vectors and arrays | plain bits of one size, checked when compiled | no vectors |
 | prefetches | they may take any address | levels 5–9 −6 to −8% |
-| comparing 16 bytes with SSE2, in the encoder | every x86-64 has it | levels 0–4 −10 to −23% |
+| comparing 16 or 32 bytes with SSE2 or NEON, in the encoder | every x86-64 has the one, and code for ARM is compiled for the other | levels 0–4 −10 to −23% |
 
 The first two are all that a hostile frame could reach through pointers.
 
-- **The loop** does the work of the one in C, step by step. A block's lengths and literals are added up once, a walk back from its end finds the first groups that surely have 32 bytes of output behind them, and for these the loop checks nothing but offsets. That is only sound if the sums are, over blocks of any length, so this is what `proofs.rs` proves, with Kani:
+- **The loop** does the work of the one in C, step by step. On ARM the one difference is that it keeps offsets of the sixteen groups ahead, not addresses: what it prefetches is a guess that nothing relies on. A block's lengths and literals are added up once, a walk back from its end finds the first groups that surely have 32 bytes of output behind them, and for these the loop checks nothing but offsets. That is only sound if the sums are, over blocks of any length, so this is what `proofs.rs` proves, with Kani:
   - The loops that add up are right, by induction. So is the walk back.
   - A group with room for what its fields say stays in every stream and in the output, and ends where the sums say. This holds for each tier and layout, any state and any input.
   - So the loop over groups always has that room, also by induction, and so does all that surrounds it. This starts from no more than what `Streams` asserts when it is made and executed.
-  - The vector code that finds offsets does what the plain one does. Eight instructions that Kani lacks have models, which a test holds against the processor.
+  - The vector code that finds offsets does what the plain one does. Instructions that Kani lacks, and all of NEON, as it runs on x86-64, have models, which a test holds against the processor.
   - The safe code around the loop does not panic either.
 
-  `cargo kani -j 5` runs all 96 proofs in 23 minutes, with up to 5 GB each. The induction over groups is spelled out by hand in `walk_` and `careful_`, as Kani's own loop contracts ran out of time there. Streams and output are taken to be under 2^40 bytes.
-- **The assembly.** `proofs/twelve.py` runs the compiled instructions on symbols, once into the loop and once around it from any state that its invariant allows: each access is in the input, the output, the table or the frame, and registers and stack are given back. Twelve seconds.
-- Bugs planted in either are found. Neither proof covers compilers, processors, or panics in the safe code that reads headers and tables, where a panic is the worst that can happen. For that there is `fuzz/`, which also holds streams against whole frames, and for aliasing `cargo +nightly miri test`, which knows neither the assembly nor AVX-512.
+  `cargo kani -j 5` runs all 146 proofs in 35 minutes, with up to 6 GB each. The induction over groups is spelled out by hand in `walk_`, `read_` and `careful_`, as Kani's own loop contracts ran out of time there. Streams and output are taken to be under 2^40 bytes.
+- **The assembly.** `proofs/twelve.py` runs the compiled instructions on symbols, once into the loop and once around it from any state that its invariant allows: each access is in the input, the output, the table or the frame, and registers and stack are given back. It knows x86-64 and ARM, and takes a quarter of a minute for each.
+- Bugs planted in either are found. Neither proof covers compilers, processors, or panics in the safe code that reads headers and tables, where a panic is the worst that can happen. For that there is `fuzz/`, which also holds streams against whole frames, and for aliasing `cargo +nightly miri test`, which knows neither the assembly nor AVX-512, and was not run for ARM.
 - A claimed size is not believed: `decompress` refuses more than 2^20 bytes for each of the frame's own before it takes memory, in C++ as well.
 - The rest is safe code: all that is the encoder's own, and whatever reads headers, tables or lengths.
-- Files decode as fast as in C, to 4% faster, when built for the processor; default builds are up to 5% slower, most at level 0. Entropy-coded frames of a few KB are up to 3% slower, 7% in default builds, raw ones up to 7% faster. The encoder is up to 18% slower, most at the fast levels.
+- Files decode as fast as in C, to 4% faster, when built for the processor; default builds are up to 7% slower, most at level 0. Entropy-coded frames of a few KB are as fast, or up to 6% slower in default builds, raw ones up to 8% faster. The encoder is up to 18% slower, most at the fast levels. On Graviton3 to 5 files decode 0–4% slower than in C, or between 3% slower and 5% faster when built for the processor, frames of 1 KB up to 10% slower, and the encoder is 9–17% slower, though 15% faster at levels 11 and 12 on Graviton3.
 - Trusting what the fastest levels' table of positions holds, with a type of its own that lets nothing else in, makes levels −3 to 4 2–5% faster. That is not worth the first unsafe code in the encoder. Trusting the rows of levels 5–9: 1–2%.
 
 ## Open
 
 - Small messages at high levels. With dictionaries of 110 KB, Zstandard 19 makes messages of 1–4 KB 6–10% smaller than level 12. Offsets take two or three bytes where Zstandard spends bits.
-- Raw frames as fast as ZXC on ARM, which decodes up to 18% faster at similar ratios on Graviton3 to 5; on x86-64 IZC leads. Its commands are longer, 35 bytes against 18 at level −2 before long tokens, in 9.5 cycles against 6.7, although it mispredicts ten times as often. Of our time per command, 10–15% is latency of the match source.
-- Entropy-coded frames as fast as LZ4 on ARM. From level 0 up they reach 71–94% of its speed on Graviton3 to 5. At level 1 the Huffman loop alone takes 58–67% of LZ4's time. Its issue width and its chains of dependent loads limit it about equally, so little is left: two units at once, 24 lanes, would make it 7–10% faster, or decoding 3–5%, for the trouble of pairing streams of different lengths.
+- Raw frames as fast as ZXC on ARM, which decodes up to 19% faster at similar ratios on Graviton3 to 5, or as misa77, up to 35%; on x86-64 IZC leads the one and is level with the other. Its commands are longer, 35 bytes against 18 at level −2 before long tokens, in 9.5 cycles against 6.7, although it mispredicts ten times as often. Of our time per command, 10–15% is latency of the match source.
+- Entropy-coded frames as fast as LZ4 on ARM. From level 0 up they reach 68–88% of its speed on Graviton3 to 5. At level 1 the Huffman loop alone takes 58–67% of LZ4's time. Its issue width and its chains of dependent loads limit it about equally, so little is left: two units at once, 24 lanes, would make it 7–10% faster, or decoding 3–5%, for the trouble of pairing streams of different lengths.

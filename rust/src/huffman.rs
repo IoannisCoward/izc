@@ -25,7 +25,7 @@ impl Book {
         if (1..=BITS).map(|l| count[l as usize] << (BITS - l)).sum::<usize>() != 1 << BITS { return Err(Error::Corrupt) }
         // Symbols in the order of their codes. What is filled repeats for each next bit, so each is written once.
         let mut at = [0; 16]; for l in 1..16 { at[l] = at[l - 1] + count[l - 1] }
-        let mut symbols = [0; 256]; for (s, &l) in self.lengths.iter().enumerate() { let at = &mut at[l as usize & 15]; symbols[*at & 255] = s as u8; *at += 1 }
+        let mut symbols = [0; 256]; for (s, &l) in self.lengths.iter().enumerate() { if l == 0 { continue } let at = &mut at[l as usize & 15]; symbols[*at & 255] = s as u8; *at += 1 }
         let (mut code, mut rest) = (0, &symbols[count[0]..]); self.table[0] = 0; self.longest = count.iter().rposition(|&n| n > 0).unwrap();
         for l in 1..=if self.longest <= 9 { 9 } else { BITS } {
             let (now, next) = rest.split_at(count[l as usize]); rest = next; let (low, high) = self.table[..1 << l].split_at_mut(1 << (l - 1)); high.copy_from_slice(low); code <<= 1;
@@ -58,7 +58,7 @@ impl<'a> Lanes<'a> {
         // Lanes may run into each other, but no load past the limit: however corrupt they are, a group that could is refused.
         while !out.is_empty() {
             let run = (self.data.len() - 8).saturating_sub(*self.at.iter().max().unwrap()) / 8; if run == 0 { return Err(Error::Corrupt) }
-            let (now, rest) = out.split_at_mut(run.min(out.len())); #[cfg(all(target_arch = "x86_64", feature = "fast"))]
+            let (now, rest) = out.split_at_mut(run.min(out.len())); #[cfg(all(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon")), feature = "fast"))]
             if crate::wide::tier() > 1 && !cfg!(miri) { twelve(&mut self.at, &mut self.bits, self.data, now, table); out = rest; continue }
             kernel::<N, GROUP>(&mut self.at, &mut self.bits, self.data, now, table); out = rest;
         }
@@ -81,17 +81,19 @@ tiers!(fn kernel[const N: usize, const GROUP: usize](at: &mut [usize; LANES], bi
 });
 
 // What `kernel` does, with all lanes in registers, which compilers do not manage: a symbol waits for its lane's last one, and twelve keep a
-// processor busy where six do not. The table is copied to the stack, whose pointer is the only register left for it.
-#[cfg(all(target_arch = "x86_64", feature = "fast"))]
+// processor busy where six do not.
+#[cfg(all(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon")), feature = "fast"))]
 #[cfg_attr(feature = "fast", allow(unsafe_code))]
 fn twelve<const N: usize, const GROUP: usize>(at: &mut [usize; LANES], bits: &mut [u64; LANES], data: &[u8], out: &mut [[u8; GROUP]], table: &[u16; N]) {
-    macro_rules! each { ($x:literal) => { concat!(".set .Lizc_k, 0\n .irp lane, r10,r11,r12,r13,r14,r15,rax,rbx,rsi,rdx,rbp,r8\n", $x, "\n .set .Lizc_k, .Lizc_k + 1\n .endr") } }
     // Leading zeros count the bits used, 64 at most: a group moves a lane by eight bytes at most, whatever lanes and table are.
     assert!(!out.is_empty() && at.iter().all(|a| a + 8 * out.len() + 8 <= data.len()) && matches!((N, GROUP), (512, 72) | (2048, 60)));
     let mut lanes = [at.map(|a| data[a..].as_ptr() as u64), *bits];
-    // SAFETY: loads are of eight bytes in `data`, as asserted; an index has as many bits as the table's; rows are GROUP / 12 for each group.
-    // All other memory is the frame: 12 addresses, groups left, `lanes`, and the table from 128 on. It is touched halfway for the guard page.
+    // SAFETY: loads are of eight bytes in `data`, as asserted; an index has as many bits as the table's; rows are GROUP / 12 for each group. All other
+    // memory is `lanes` and, on x86-64, the frame: 12 addresses, groups left, `lanes`, and a copy of the table from 128 on, as its pointer is the only
+    // register left for it. It is touched halfway for the guard page.
+    #[cfg(target_arch = "x86_64")]
     unsafe {
+        macro_rules! each { ($x:literal) => { concat!(".set .Lizc_k, 0\n .irp lane, r10,r11,r12,r13,r14,r15,rax,rbx,rsi,rdx,rbp,r8\n", $x, "\n .set .Lizc_k, .Lizc_k + 1\n .endr") } }
         std::arch::asm!(
             "push rbx", "push rbp", "sub rsp, 128 + 4096", "or byte ptr [rsp + 2048], 0",
             "mov [rsp + 96], rax", "mov [rsp + 104], rdx", "mov rbx, rdi", "lea rdi, [rsp + 128]", "rep movsq", "mov rdi, rbx",
@@ -108,6 +110,24 @@ fn twelve<const N: usize, const GROUP: usize>(at: &mut [usize; LANES], bits: &mu
             size = const N, rows = const GROUP / LANES,
             inout("rax") out.len() => _, inout("rcx") N / 4 => _, inout("rdx") &raw mut lanes => _, inout("rsi") table.as_ptr() => _, inout("rdi") out.as_mut_ptr() => _,
             out("r8") _, out("r9") _, out("r10") _, out("r11") _, out("r12") _, out("r13") _, out("r14") _, out("r15") _,
+        )
+    }
+    // Here everything is in registers, x19 and the address of `lanes` in vectors.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        macro_rules! each { ($do:ident) => { concat!($do!("x0", "x10", "0"), $do!("x1", "x11", "8"), $do!("x2", "x12", "16"), $do!("x3", "x13", "24"), $do!("x4", "x14", "32"), $do!("x5", "x15", "40"), $do!("x6", "x16", "48"), $do!("x7", "x17", "56"), $do!("x20", "x24", "64"), $do!("x21", "x25", "72"), $do!("x22", "x26", "80"), $do!("x23", "x27", "88")) } }
+        macro_rules! open { ($bits:literal, $at:literal, $k:literal) => { concat!("ldr ", $at, ", [x8, #", $k, "]\n ldr ", $bits, ", [x8, #96 + ", $k, "]\n") } }
+        macro_rules! close { ($bits:literal, $at:literal, $k:literal) => { concat!("str ", $at, ", [x8, #", $k, "]\n str ", $bits, ", [x8, #96 + ", $k, "]\n") } }
+        macro_rules! fill { ($bits:literal, $at:literal, $k:literal) => { concat!("clz x8, ", $bits, "\n add ", $at, ", ", $at, ", x8, lsr #3\n and x8, x8, #7\n ldr ", $bits, ", [", $at, "]\n orr ", $bits, ", ", $bits, ", #0x8000000000000000\n lsr ", $bits, ", ", $bits, ", x8\n") } }
+        macro_rules! pair { ($a:literal, $b:literal, $k:literal) => { concat!("ubfiz x8, ", $a, ", #1, #{width}\n ubfiz x9, ", $b, ", #1, #{width}\n ldrh w8, [x19, x8]\n ldrh w9, [x19, x9]\n lsr ", $a, ", ", $a, ", x8\n lsr ", $b, ", ", $b, ", x9\n bfxil w9, w8, #8, #8\n strh w9, [x28, #.Lizc_at + ", $k, "]\n") } }
+        std::arch::asm!(
+            "fmov d0, x8", "fmov d1, x19", "mov x19, x9", each!(open), ".p2align 5", "2:", each!(fill), ".set .Lizc_at, 0", ".rept {rows}",
+            pair!("x0", "x1", "0"), pair!("x2", "x3", "2"), pair!("x4", "x5", "4"), pair!("x6", "x7", "6"), pair!("x20", "x21", "8"), pair!("x22", "x23", "10"), ".set .Lizc_at, .Lizc_at + 12", ".endr",
+            "add x28, x28, #{size}", "subs x30, x30, #1", "b.ne 2b", "fmov x8, d0", each!(close), "fmov x19, d1",
+            size = const GROUP, rows = const GROUP / LANES, width = const N.ilog2(),
+            inout("x8") &raw mut lanes => _, inout("x9") table.as_ptr() => _, inout("x28") out.as_mut_ptr() => _, inout("x30") out.len() => _, out("v0") _, out("v1") _,
+            out("x0") _, out("x1") _, out("x2") _, out("x3") _, out("x4") _, out("x5") _, out("x6") _, out("x7") _, out("x20") _, out("x21") _, out("x22") _, out("x23") _,
+            out("x10") _, out("x11") _, out("x12") _, out("x13") _, out("x14") _, out("x15") _, out("x16") _, out("x17") _, out("x24") _, out("x25") _, out("x26") _, out("x27") _, options(nostack),
         )
     }
     *at = lanes[0].map(|p| p as usize - data.as_ptr() as usize); *bits = lanes[1];

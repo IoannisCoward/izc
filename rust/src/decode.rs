@@ -21,11 +21,30 @@ mod x86 {
         }
     }
 }
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", feature = "fast"))]
+mod arm {
+    use crate::{load64, wide::cast};
+    use std::arch::aarch64::*;
+    // `PLACES` with counts of a byte each.
+    static CONTROLS: [[u8; 8]; 256] = { let mut all = [[0; 8]; 256]; let mut class = 0; while class < 256 { let (p, n) = super::PLACES[class]; all[class] = [p[0], p[1], p[2], p[3], n as u8, (n >> 16) as u8, (n >> 32) as u8, (n >> 48) as u8]; class += 1 } all };
+    #[target_feature(enable = "neon")]
+    pub(super) fn merge(classes: &[u8], [mut a, mut b, mut c, mut d]: [&[u8]; 4], out: &mut [u8]) {
+        let zero = vdupq_n_u8(0); let quad = cast([0u32, 0x04040404, 0x08080808, 0x0c0c0c0c]); let streams = cast([0x24180c00u32; 4]);  // They lie 16 bytes apart here, not four.
+        for (x, out) in classes.as_chunks::<4>().0.iter().zip(out.as_chunks_mut::<16>().0) {
+            let [i, j, k, l] = x.map(|x| load64(&CONTROLS[x as usize], 0)); let (x, y) = (cast([i, j]), cast([k, l]));
+            // A quad's places count from what the quads before took of each class.
+            let (place, taken): (uint8x16_t, uint8x16_t) = (cast(vuzp1q_u32(x, y)), cast(vuzp2q_u32(x, y))); let taken = vaddq_u8(taken, vextq_u8::<12>(zero, taken)); let taken = vaddq_u8(taken, vextq_u8::<8>(zero, taken)); let base = vaddq_u8(vextq_u8::<12>(zero, taken), streams);
+            let next = uint8x16x4_t(cast(*a.first_chunk::<16>().unwrap()), cast(*b.first_chunk::<16>().unwrap()), cast(*c.first_chunk::<16>().unwrap()), cast(*d.first_chunk::<16>().unwrap())); *out = cast(vqtbl4q_u8(next, vaddq_u8(place, vqtbl1q_u8(base, vorrq_u8(vshrq_n_u8::<2>(place), quad)))));
+            let [n, m, k, l] = vgetq_lane_u32::<3>(cast(taken)).to_le_bytes(); (a, b, c, d) = (&a[n as usize..], &b[m as usize..], &c[k as usize..], &d[l as usize..]);
+        }
+    }
+}
 // Tokens of the four classes, in the order of the classes. 64 bytes are accessed at once.
 tiers!(fn merge(n: usize, classes: &[u8], from: [&[u8]; 4], out: &mut [u8]) {
     3 => x86::merge4(classes, from, &mut out[..n.next_multiple_of(64)]),
     2 => x86::merge2(classes, from, &mut out[..n.next_multiple_of(4)]),
     1 => x86::merge2(classes, from, &mut out[..n.next_multiple_of(4)]),
+    neon => arm::merge(classes, from, &mut out[..n.next_multiple_of(16)]),
     _ => merge_with(classes, from, &mut out[..n.next_multiple_of(4)], |next, place| std::array::from_fn(|k| next[place[k] as usize])),
 });
 // For four classes: which of the next four tokens of every class, side by side, are theirs, and how far each class advances.

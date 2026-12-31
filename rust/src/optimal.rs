@@ -144,6 +144,7 @@ fn collect_rows_with(e: &mut Encoder, p: &mut Parse, src: &[u8], from: usize, to
 crate::wide::tiers!(fn collect_rows(e: &mut Encoder, p: &mut Parse, src: &[u8], from: usize, to: usize, n: usize, skip: &mut usize) {
     3 => collect_rows_with(e, p, src, from, to, n, skip, |r, at, p, found| r.find_at_once(at, p, found)),
     2 => collect_rows_with(e, p, src, from, to, n, skip, Row::find),
+    neon => collect_rows_with(e, p, src, from, to, n, skip, |r, at, p, found| r.find_in_order(at, p, found)),
     _ => collect_rows_with(e, p, src, from, to, n, skip, Row::find),
 });
 // The nearest three-byte match matters only when nearer than every longer one.
@@ -174,6 +175,14 @@ mod v8 {
     macro_rules! ops { ($($name:ident($($a:ident: $t:ty),*) -> $r:ty $b:block)*) => { $(#[target_feature(enable = "avx2")] #[inline] pub fn $name($($a: $t),*) -> $r $b)* } }
     ops! { all(x: i32) -> V { _mm256_set1_epi32(x) } load(x: &[i32; W]) -> V { cast(*x) } add(a: V, b: V) -> V { _mm256_add_epi32(a, b) } less(a: V, b: V) -> M { _mm256_cmpgt_epi32(b, a) } both(m: M, n: M) -> M { _mm256_and_si256(m, n) }
         pick(m: M, a: V, b: V) -> V { _mm256_blendv_epi8(b, a, m) } slide(a: V, b: V) -> V { _mm256_alignr_epi8(_mm256_permute2x128_si256(a, b, 0x21), a, 4) } first(a: V) -> i32 { _mm_cvtsi128_si32(_mm256_castsi256_si128(a)) } }
+}
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", feature = "fast"))]
+mod neon {
+    use {crate::wide::cast, std::arch::aarch64::*};
+    pub const W: usize = 4; pub type V = int32x4_t; pub type M = uint32x4_t;
+    macro_rules! ops { ($($name:ident($($a:ident: $t:ty),*) -> $r:ty $b:block)*) => { $(#[target_feature(enable = "neon")] #[inline] pub fn $name($($a: $t),*) -> $r $b)* } }
+    ops! { all(x: i32) -> V { vdupq_n_s32(x) } load(x: &[i32; W]) -> V { cast(*x) } add(a: V, b: V) -> V { vaddq_s32(a, b) } less(a: V, b: V) -> M { vcltq_s32(a, b) } both(m: M, n: M) -> M { vandq_u32(m, n) }
+        pick(m: M, a: V, b: V) -> V { vbslq_s32(m, a, b) } slide(a: V, b: V) -> V { vextq_s32::<1>(a, b) } first(a: V) -> i32 { vgetq_lane_s32::<0>(a) } }
 }
 mod v4 {
     pub const W: usize = 4; pub type V = [i32; 4]; pub type M = [bool; 4]; use std::array::from_fn;
@@ -231,10 +240,13 @@ macro_rules! solver { ($(#[$attribute:meta])* $name:ident, $v:ident) => {
 solver!(#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,avx2,bmi1,bmi2,lzcnt,popcnt")] solve4, v16);
 #[cfg(all(target_arch = "x86_64", feature = "fast"))]
 solver!(#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")] solve3, v8);
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", feature = "fast"))]
+solver!(#[target_feature(enable = "neon")] solve2, neon);
 solver!(solve_any, v4);
 crate::wide::tiers!(fn solve(e: &Encoder, prices: &Prices, p: &mut Parse, src: &[u8], from: usize, to: usize, anchor: usize) {
     3 => solve4(e, prices, p, src, from, to, anchor),
     2 => solve3(e, prices, p, src, from, to, anchor),
+    neon => solve2(e, prices, p, src, from, to, anchor),
     _ => solve_any(e, prices, p, src, from, to, anchor),
 });
 
