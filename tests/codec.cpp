@@ -44,5 +44,6 @@ int main(int argc, char** argv) { return run([&] {
         std::optional<Bytes> first; for (uint32_t cpu = 0; cpu <= izc_best_kernel()->cpu; ++cpu) for (auto& [name, data] : all) if (name == "mixed") { Compressor c({.level = level, .entropy = entropy}); c.get()->cpu = cpu; Bytes out(compressBound(data.size())); out.resize(c.compress(data, out).written); if (!first) first = out; require(*first == out, "processors differ at level " + std::to_string(level)); }
     }
     Data tiny(frame.size() - 1); require(rejects([&] { compress(text, tiny); }), "output capacity"); require(rejects([&] { compress(text, std::span(text)); }), "overlap");
+    const Data claim{'I', 'Z', 'C', 1, 42, 128, 128, 128, 128, 128, 128, 128, 128, 64, 0}; try { decompress(claim); require(false, "a claim of 2^62 bytes"); } catch (const Error& e) { require(e.code == IZC_TRUNCATED, "a claim of 2^62 bytes"); }
     for (CompressOptions bad : {CompressOptions{.level = 13}, CompressOptions{.level = -4}, CompressOptions{.windowBits = 9}, CompressOptions{.windowBits = 31}, CompressOptions{.blockBytes = 255}, CompressOptions{.blockBytes = IZC_BLOCK + 1}}) require(rejects([&] { compress(text, bad); }), "options");
 }); }

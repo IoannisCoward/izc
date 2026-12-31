@@ -88,8 +88,9 @@ inline Bytes train(View samples, std::span<const size_t> sizes, size_t capacity 
 inline Result compress(View src, std::span<uint8_t> dst, const CompressOptions& options = {}) { return Compressor(options).compress(src, dst); }
 inline Bytes compress(View src, const CompressOptions& options = {}) { Bytes out(compressBound(src.size())); out.resize(compress(src, out, options).written); return out; }
 inline Result decompress(View src, std::span<uint8_t> dst) { return Decoder().decompress(src, dst); }
+// No block has more than 2^20 bytes: a frame that claims more than that for each of its own is not worth the memory.
 inline Bytes decompress(View src) {
-    Bytes out; const auto size = inspect(src).size; if (size != IZC_UNKNOWN) { out.resize(size); decompress(src, out); return out; }
+    Bytes out; const auto size = inspect(src).size; if (size != IZC_UNKNOWN) { if (size >> 20 > src.size()) throw Error(IZC_TRUNCATED); out.resize(size); decompress(src, out); return out; }
     StreamDecoder stream; for (bool done = false; !done;) { const auto s = stream.push(src); if (src.empty() && !s.done && s.output.empty()) throw Error(IZC_TRUNCATED); out.insert(out.end(), s.output.begin(), s.output.end()); src = src.subspan(s.read); done = s.done; }
     return out;
 }
