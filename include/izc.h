@@ -2364,9 +2364,9 @@ typedef struct { izc_encoder* e; izc_job* jobs; uint32_t bytes, count, next; } i
 typedef struct { izc_batch* batch; izc_encoder* encoder; } izc_worker;
 static izc_error izc_run_job(const izc_batch* b, uint32_t i, izc_encoder* w) {
     const izc_encoder* const e = b->e; izc_job* const job = b->jobs + i; izc_options o = e->options; o.window = e->window_bits; o.threads = 0;
-    const uint32_t begin = e->position + i * e->job, n = (uint32_t)izc_min(b->bytes - i * e->job, e->job); const size_t known = (size_t)(e->source + begin - e->start);
+    const uint32_t begin = e->position + i * e->job, n = (uint32_t)izc_min(b->bytes - i * e->job, e->job); const size_t known = izc_min((size_t)(e->source + begin - e->start), e->window);
     IZC_TRY(izc_begin(w, e->job, e->job + e->overlap, &o)); w->source = e->source; w->start = e->start; w->end = e->end; w->last = e->last; w->position = begin; w->primed = 0; izc_index(w, begin - (uint32_t)izc_min(known, e->overlap), begin);
-    const uint32_t low = (uint32_t)(e->start - e->source); if (low) izc_move_positions(w, 0, low);  // The source may lie before address zero.
+    const ptrdiff_t low = e->start - e->source; if (low > 0) izc_move_positions(w, 0, (uint32_t)low);  // The source may lie before address zero.
     w->out = job->out; w->limit = job->out + izc_bound(e->job); if (i || e->running) *w->out++ = IZC_REPEAT;
     izc_encode_range(w, begin + n, job->copies, job->end); job->size = (size_t)(w->out - job->out); job->check = w->check; job->factor = w->factor; return IZC_OK;
 }
