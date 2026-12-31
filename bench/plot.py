@@ -9,7 +9,7 @@ data = {}  # codec -> level -> ratio, compression MB/s, decompression GB/s
 for row in csv.reader(line for line in open(here / 'silesia.csv') if line[0] != '#'):
     if ':' in row[0]: codec, level = row[0].split(':'); codec += '+' * (codec == 'misa77' and int(level) > 6); data.setdefault(codec, {})[int(level)] = float(row[1]), float(row[2]), float(row[3]) / 1000
 
-names = {'izch': 'IZC + entropy', 'izcl': 'IZC + light entropy', 'izc': 'IZC', 'zstd': 'Zstandard', 'lz4': 'LZ4', 'zxc': 'ZXC', 'misa77': 'misa77', 'misa77+': 'misa77\n+ entropy', 'brotli': 'Brotli', 'zlib': 'zlib'}
+names = {'izch': 'IZC + entropy', 'izcl': 'IZC + light entropy', 'izc': 'IZC', 'zstd': 'Zstandard', 'lz4': 'LZ4', 'zxc': 'ZXC', 'misa77': 'misa77', 'misa77+': 'misa77\n+ entropy', 'brotli': 'Brotli'}
 themes = {'light': dict(surface='#ffffff', ink='#191919', soft='#666666', grid='#e7e7e7', axis='#c2c2c2', rest='#9a9a9a', izc='#38a5f8', izcl='#1c68d2', izch='#0a2c70', zstd='#f47230', lz4='#00b894', zxc='#c2378f', misa77='#8a6d00'),
           'dark': dict(surface='#0d1117', ink='#efefef', soft='#9c9c9c', grid='#24292f', axis='#474747', rest='#7d8590', izc='#a6d8ff', izcl='#4a9df5', izch='#2a62d0', zstd='#e76624', lz4='#00a888', zxc='#c2378f', misa77='#e0b100')}
 for c in themes.values(): c['misa77+'] = c['misa77']
@@ -38,6 +38,6 @@ def ratio(theme, c, name, column, title, axis, ticks, limits, labels, scale='lin
 
 for theme, c in themes.items():
     ratio(theme, c, 'compress', 1, 'Ratio against compression speed', 'Compression, MB/s (log scale)', [5, 10, 20, 50, 100, 200, 500, 1000, 2000], (3.2, 3000),
-          [('izch', 12.5, 4.12), ('izcl', 23.5, 3.38), ('izc', 7.2, 3.23), ('zstd', 3.75, 4.17), ('lz4', 520, 2.42), ('zxc', 720, 1.63), ('misa77', 112, 2.27), ('misa77+', 3.42, 3.82), ('brotli', 270, 2.9), ('zlib', 21, 3.23)], 'log')
+          [('izch', 12.5, 4.12), ('izcl', 23.5, 3.38), ('izc', 7.2, 3.23), ('zstd', 3.75, 4.17), ('lz4', 520, 2.42), ('zxc', 720, 1.63), ('misa77', 112, 2.27), ('misa77+', 3.42, 3.82), ('brotli', 270, 2.9)], 'log')
     ratio(theme, c, 'decode', 2, 'Ratio against decompression speed', 'Decompression, GB/s', range(0, 21, 2), (0, 20.5),
-          [('izch', 7.5, 4.17), ('izcl', 9.2, 3.92), ('izc', 13.8, 3.18), ('zstd', 2.45, 1.57), ('lz4', 10.45, 1.45), ('zxc', 12.1, 2.26), ('misa77', 18.5, 2.35), ('misa77+', 4.5, 3.85), ('brotli', .5, 3.86), ('zlib', .45, 2.6)])
+          [('izch', 7.5, 4.17), ('izcl', 9.2, 3.92), ('izc', 14.3, 3.14), ('zstd', 2.45, 1.57), ('lz4', 10.45, 1.45), ('zxc', 12.1, 2.26), ('misa77', 18.5, 2.35), ('misa77+', 4.5, 3.85), ('brotli', .5, 3.86)])

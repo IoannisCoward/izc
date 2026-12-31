@@ -6,7 +6,6 @@
 #include <lz4.h>
 #include <lz4hc.h>
 #include <misa77/misa77.h>
-#include <zlib.h>
 #include <zstd.h>
 #include <zxc.h>
 #include <cstdio>
@@ -31,9 +30,6 @@ static Setting parse(const std::string& name) {
     } else if (codec == "lz4") {
         s.encode = [level](auto& in, auto& out) { auto src = reinterpret_cast<const char*>(in.data()); auto dst = reinterpret_cast<char*>(out.data()); return size_t(level > 0 ? LZ4_compress_HC(src, dst, int(in.size()), int(out.size()), level) : LZ4_compress_fast(src, dst, int(in.size()), int(out.size()), 1 - level)); };
         s.decode = [](auto& in, size_t n, uint8_t* out, size_t size) { LZ4_decompress_safe(reinterpret_cast<const char*>(in.data()), reinterpret_cast<char*>(out), int(n), int(size)); };
-    } else if (codec == "zlib") {
-        s.encode = [level](auto& in, auto& out) { uLongf n = out.size(); compress2(out.data(), &n, in.data(), in.size(), level); return size_t(n); };
-        s.decode = [](auto& in, size_t n, uint8_t* out, size_t size) { uLongf m = size; uncompress(out, &m, in.data(), n); };
     } else if (codec == "brotli") {
         s.encode = [level](auto& in, auto& out) { size_t n = out.size(); BrotliEncoderCompress(level, 22, BROTLI_MODE_GENERIC, in.size(), in.data(), &n, out.data()); return n; };
         s.decode = [](auto& in, size_t n, uint8_t* out, size_t size) { BrotliDecoderDecompress(n, in.data(), &size, out); };

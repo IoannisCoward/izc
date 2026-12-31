@@ -4,22 +4,22 @@ Silesia, each file as one frame, on one core of a Ryzen 9 9950X; Clang, `-O3 -ma
 
 | Level | Ratio | Compress | Decompress | Light: ratio | Compress | Decompress | Full: ratio | Compress | Decompress |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| −3 | 1.509 | 2347 | 19.7 | 2.164 | 1294 | 8.5 | 2.355 | 1181 | 6.5 |
-| −2 | 1.705 | 1867 | 19.0 | 2.212 | 1237 | 8.8 | 2.412 | 1134 | 6.7 |
-| −1 | 1.967 | 1495 | 17.4 | 2.437 | 1099 | 9.8 | 2.658 | 1018 | 7.2 |
-| 0 | 2.101 | 1208 | 16.0 | 2.561 | 958 | 10.2 | 2.795 | 898 | 7.5 |
-| 1 | 2.201 | 1048 | 16.3 | 2.681 | 860 | 10.0 | 2.907 | 807 | 7.3 |
-| 2 | 2.383 | 885 | 15.0 | 2.847 | 749 | 10.0 | 3.061 | 721 | 7.5 |
-| 3 | 2.554 | 579 | 13.8 | 3.050 | 524 | 9.6 | 3.268 | 512 | 7.6 |
-| 4 | 2.663 | 395 | 13.2 | 3.207 | 356 | 9.3 | 3.404 | 351 | 7.6 |
-| 5 | 2.752 | 208 | 12.9 | 3.318 | 204 | 9.2 | 3.490 | 202 | 7.6 |
-| 6 | 2.809 | 171 | 12.8 | 3.360 | 171 | 9.4 | 3.543 | 170 | 7.7 |
-| 7 | 2.864 | 130 | 12.5 | 3.441 | 132 | 9.1 | 3.620 | 131 | 7.6 |
-| 8 | 2.906 | 107 | 13.4 | 3.466 | 108 | 9.5 | 3.651 | 108 | 7.8 |
-| 9 | 2.936 | 75 | 13.3 | 3.495 | 74 | 9.5 | 3.682 | 74 | 7.9 |
-| 10 | 2.972 | 31 | 13.0 | 3.617 | 26 | 8.8 | 3.836 | 25 | 7.2 |
-| 11 | 3.131 | 14 | 13.5 | 3.794 | 13 | 9.2 | 4.012 | 12 | 7.6 |
-| 12 | 3.225 | 11 | 11.7 | 3.849 | 8 | 8.8 | 4.090 | 8 | 7.1 |
+| −3 | 1.509 | 2460 | 19.7 | 2.164 | 1329 | 8.6 | 2.355 | 1220 | 6.6 |
+| −2 | 1.705 | 1950 | 18.8 | 2.212 | 1275 | 8.8 | 2.412 | 1166 | 6.7 |
+| −1 | 1.967 | 1536 | 17.1 | 2.437 | 1125 | 9.8 | 2.658 | 1041 | 7.2 |
+| 0 | 2.101 | 1231 | 15.4 | 2.561 | 968 | 10.3 | 2.795 | 911 | 7.5 |
+| 1 | 2.191 | 1079 | 16.1 | 2.681 | 884 | 10.0 | 2.907 | 840 | 7.4 |
+| 2 | 2.370 | 868 | 15.3 | 2.847 | 751 | 9.9 | 3.061 | 723 | 7.5 |
+| 3 | 2.542 | 578 | 13.9 | 3.050 | 532 | 9.5 | 3.268 | 514 | 7.6 |
+| 4 | 2.646 | 376 | 13.3 | 3.207 | 356 | 9.2 | 3.404 | 348 | 7.6 |
+| 5 | 2.740 | 195 | 13.2 | 3.318 | 206 | 9.1 | 3.490 | 204 | 7.4 |
+| 6 | 2.797 | 160 | 13.5 | 3.360 | 172 | 9.4 | 3.543 | 171 | 7.7 |
+| 7 | 2.851 | 125 | 13.1 | 3.441 | 134 | 9.0 | 3.620 | 133 | 7.6 |
+| 8 | 2.877 | 102 | 13.7 | 3.466 | 109 | 9.2 | 3.651 | 108 | 7.7 |
+| 9 | 2.907 | 71 | 13.6 | 3.495 | 74 | 9.5 | 3.682 | 74 | 7.9 |
+| 10 | 2.961 | 31 | 13.7 | 3.617 | 26 | 8.9 | 3.836 | 25 | 7.3 |
+| 11 | 3.119 | 14 | 14.0 | 3.794 | 13 | 9.3 | 4.012 | 13 | 7.6 |
+| 12 | 3.211 | 11 | 12.6 | 3.849 | 8 | 9.0 | 4.090 | 8 | 7.4 |
 
 *Light* and *full* are the two kinds of entropy coding.
 
@@ -117,17 +117,8 @@ With entropy coding, level −3 takes the strides of −2.
 | Brotli 1.2, level 7 | 3.678 | 48 | 0.8 |
 | Brotli 1.2, level 8 | 3.712 | 33 | 0.8 |
 | Brotli 1.2, level 9 | 3.739 | 24 | 0.8 |
-| zlib 1.3, level 1 | 2.744 | 172 | 0.6 |
-| zlib 1.3, level 2 | 2.826 | 154 | 0.6 |
-| zlib 1.3, level 3 | 2.905 | 116 | 0.6 |
-| zlib 1.3, level 4 | 2.986 | 112 | 0.6 |
-| zlib 1.3, level 5 | 3.065 | 75 | 0.6 |
-| zlib 1.3, level 6 | 3.107 | 51 | 0.6 |
-| zlib 1.3, level 7 | 3.120 | 41 | 0.6 |
-| zlib 1.3, level 8 | 3.131 | 26 | 0.6 |
-| zlib 1.3, level 9 | 3.133 | 21 | 0.6 |
 
-Reproduce with `-DIZC_BENCHMARK=ON` and `izc_benchmark CORPUS [repetitions] [izc:9 izcl:9 izch:9 zstd:3 lz4:0 zxc:3 misa77:3 brotli:5 zlib:6 ...]`.
+Reproduce with `-DIZC_BENCHMARK=ON` and `izc_benchmark CORPUS [repetitions] [izc:9 izcl:9 izch:9 zstd:3 lz4:0 zxc:3 misa77:3 brotli:5 ...]`.
 
 Working memory, resident, to compress a 50 MB file in one call:
 
@@ -146,45 +137,50 @@ Smaller inputs need less. Compressing a stream adds two windows, decoding one a 
 
 ## ARM
 
-On 64-bit ARM, with NEON; `xlarge` instances, Clang 18, `-O3 -march=native`; LZ4 1.10, Zstandard 1.6 and ZXC 1.1, each at the faster of its builds with Clang and GCC 14. Decompression in GB/s, compression on the Graviton5 in MB/s.
+On 64-bit ARM, with NEON; `xlarge` instances, Clang 18, `-O3 -march=native`; LZ4 1.12, misa77 0.9, Zstandard 1.6 and ZXC 1.1, each at the faster of its builds with Clang and GCC 14. Decompression in GB/s, compression on the Graviton5 in MB/s.
 
 | | Ratio | Graviton3 | Graviton4 | Graviton5 | Compress |
 |---|---:|---:|---:|---:|---:|
-| LZ4, `--fast=31` | 1.45 | 4.7 | 5.8 | 6.9 | 1845 |
-| **IZC, level −3** | 1.51 | 6.7 | 8.4 | 11.9 | 1528 |
-| ZXC 1 | 1.63 | 7.2 | 9.6 | 12.4 | 1007 |
-| **IZC, level −2** | 1.71 | 6.3 | 8.0 | 11.1 | 1252 |
-| ZXC 2 | 1.85 | 6.0 | 8.1 | 10.6 | 699 |
-| **IZC, level −1** | 1.97 | 5.7 | 7.2 | 10.5 | 1022 |
-| LZ4 | 2.10 | 3.5 | 4.0 | 4.6 | 818 |
-| **IZC, level 0** | 2.10 | 5.2 | 6.7 | 9.4 | 848 |
-| ZXC 3 | 2.15 | 5.9 | 7.0 | 9.7 | 378 |
-| **IZC + light entropy, level −3** | 2.16 | 3.1 | 3.6 | 4.9 | 818 |
-| **IZC + entropy, level −3** | 2.36 | 2.4 | 2.8 | 3.9 | 752 |
-| ZXC 4 | 2.38 | 5.1 | 6.2 | 8.5 | 288 |
-| **IZC, level 2** | 2.38 | 4.9 | 5.8 | 8.0 | 581 |
-| **IZC + light entropy, level −1** | 2.44 | 3.4 | 3.9 | 5.4 | 712 |
-| Zstandard `--fast=1` | 2.44 | 1.9 | 2.2 | 2.7 | 688 |
-| ZXC 5 | 2.50 | 4.8 | 6.0 | 8.3 | 185 |
-| **IZC, level 3** | 2.55 | 4.4 | 5.2 | 7.2 | 375 |
-| **IZC + entropy, level −1** | 2.66 | 2.6 | 3.0 | 4.2 | 658 |
-| **IZC + light entropy, level 1** | 2.68 | 3.4 | 3.9 | 5.3 | 575 |
-| LZ4 HC 9 | 2.72 | 3.1 | 3.7 | 4.3 | 50 |
-| ZXC 6 | 2.76 | 4.3 | 5.3 | 7.3 | 22 |
+| LZ4, `--fast=31` | 1.45 | 4.9 | 6.0 | 7.4 | 1839 |
+| **IZC, level −3** | 1.51 | 6.6 | 8.1 | 12.0 | 1588 |
+| ZXC 1 | 1.63 | 7.3 | 9.4 | 12.5 | 1005 |
+| **IZC, level −2** | 1.71 | 6.2 | 7.7 | 11.2 | 1303 |
+| ZXC 2 | 1.85 | 6.1 | 8.0 | 10.7 | 697 |
+| **IZC, level −1** | 1.97 | 5.6 | 7.0 | 10.4 | 1036 |
+| **IZC, level 0** | 2.10 | 5.2 | 6.5 | 9.5 | 854 |
+| LZ4 | 2.11 | 3.6 | 4.2 | 4.9 | 838 |
+| misa77 1 | 2.14 | 5.9 | 6.8 | 9.1 | 512 |
+| ZXC 3 | 2.15 | 5.9 | 6.9 | 9.8 | 377 |
+| **IZC + light entropy, level −3** | 2.16 | 3.1 | 3.5 | 4.9 | 829 |
+| misa77 2 | 2.26 | 6.3 | 7.1 | 10.2 | 353 |
+| misa77 3 | 2.35 | 5.9 | 7.6 | 11.4 | 152 |
+| **IZC + entropy, level −3** | 2.36 | 2.4 | 2.7 | 3.9 | 759 |
+| **IZC, level 2** | 2.37 | 4.9 | 5.8 | 8.3 | 587 |
+| ZXC 4 | 2.38 | 5.0 | 6.1 | 8.6 | 288 |
+| **IZC + light entropy, level −1** | 2.44 | 3.4 | 3.9 | 5.4 | 714 |
+| Zstandard `--fast=1` | 2.44 | 1.8 | 2.2 | 2.7 | 724 |
+| misa77 4 | 2.48 | 5.4 | 6.7 | 9.9 | 84 |
+| ZXC 5 | 2.50 | 4.8 | 5.9 | 8.4 | 185 |
+| **IZC, level 3** | 2.54 | 4.4 | 5.2 | 7.4 | 364 |
+| **IZC + entropy, level −1** | 2.66 | 2.6 | 3.0 | 4.2 | 660 |
+| **IZC + light entropy, level 1** | 2.68 | 3.4 | 3.8 | 5.3 | 571 |
+| LZ4 HC 9 | 2.72 | 3.2 | 3.8 | 4.6 | 53 |
+| ZXC 6 | 2.76 | 4.2 | 5.2 | 7.4 | 22 |
 | **IZC + entropy, level 0** | 2.79 | 2.7 | 3.1 | 4.3 | 594 |
-| **IZC, level 6** | 2.81 | 4.1 | 4.9 | 6.8 | 124 |
-| Zstandard 1 | 2.89 | 1.3 | 1.6 | 1.9 | 591 |
-| **IZC + entropy, level 1** | 2.91 | 2.6 | 3.0 | 4.1 | 543 |
-| ZXC 7 | 3.03 | 3.1 | 3.8 | 5.2 | 17 |
-| **IZC + light entropy, level 3** | 3.05 | 3.1 | 3.5 | 4.9 | 332 |
-| Zstandard 3 | 3.20 | 1.1 | 1.5 | 1.8 | 377 |
-| Zstandard 4 | 3.26 | 1.1 | 1.4 | 1.8 | 290 |
-| **IZC + entropy, level 3** | 3.27 | 2.5 | 2.9 | 4.0 | 324 |
-| **IZC + light entropy, level 6** | 3.36 | 3.0 | 3.4 | 4.7 | 117 |
-| Zstandard 7 | 3.52 | 1.1 | 1.6 | 1.9 | 112 |
-| **IZC + entropy, level 6** | 3.54 | 2.6 | 2.9 | 4.0 | 116 |
-| Zstandard 9 | 3.59 | 1.1 | 1.5 | 1.9 | 84 |
+| **IZC, level 6** | 2.80 | 4.2 | 5.0 | 7.3 | 112 |
+| Zstandard 1 | 2.89 | 1.3 | 1.6 | 1.9 | 631 |
+| **IZC + entropy, level 1** | 2.91 | 2.6 | 2.9 | 4.1 | 539 |
+| ZXC 7 | 3.03 | 3.1 | 3.7 | 5.2 | 17 |
+| **IZC + light entropy, level 3** | 3.05 | 3.1 | 3.5 | 4.9 | 323 |
+| Zstandard 3 | 3.20 | 1.2 | 1.4 | 1.8 | 370 |
+| Zstandard 4 | 3.26 | 1.1 | 1.4 | 1.8 | 286 |
+| **IZC + entropy, level 3** | 3.27 | 2.5 | 2.9 | 4.0 | 319 |
+| **IZC + light entropy, level 6** | 3.36 | 3.0 | 3.4 | 4.8 | 114 |
+| Zstandard 7 | 3.52 | 1.2 | 1.5 | 1.9 | 114 |
+| **IZC + entropy, level 6** | 3.54 | 2.5 | 2.9 | 4.0 | 113 |
+| Zstandard 9 | 3.59 | 1.1 | 1.5 | 1.9 | 86 |
 | **IZC + entropy, level 7** | 3.62 | 2.5 | 2.8 | 3.9 | 92 |
-| **IZC + entropy, level 9** | 3.68 | 2.6 | 3.0 | 4.1 | 49 |
+| misa77 11, entropy | 3.65 | 2.0 | 2.5 | 3.8 | 62 |
+| **IZC + entropy, level 9** | 3.68 | 2.6 | 2.9 | 4.1 | 48 |
 
-At the ratio of LZ4, IZC decodes 1.5, 1.7 and 2.1 times as fast on Graviton3, 4 and 5. With entropy coding it decodes 1.9–2.4 times as fast as Zstandard from its level 1 up, or up to 2.8 times with light entropy coding. ZXC decodes up to 18% faster than IZC at similar ratios, but compresses slower. The fastest levels of LZ4 and Zstandard compress up to a quarter faster. With GCC 14, IZC decodes 2–8% slower than with Clang.
+At the ratio of LZ4, IZC decodes 1.5, 1.6 and 1.9 times as fast on Graviton3, 4 and 5. With entropy coding it decodes 1.9–2.3 times as fast as Zstandard from its level 1 up, or up to 2.7 times with light entropy coding. At similar ratios without entropy coding, ZXC decodes up to 19% faster than IZC and misa77 up to 35%, but both compress slower, most of their levels less than half as fast. The fastest levels of LZ4 and Zstandard compress up to a fifth faster. With GCC 14, IZC decodes 2–8% slower than with Clang.
