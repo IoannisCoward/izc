@@ -653,31 +653,37 @@ IZC_INLINE void izc_neon_match(uint8_t* out, const uint8_t* match, bool tiny) {
     vst1q_u8(out, tiny ? vqtbl2q_u8(x, vld1q_u8(spread)) : x.val[0]); vst1q_u8(out + 16, tiny ? vqtbl2q_u8(x, vld1q_u8(spread + 16)) : x.val[1]);
 }
 
-// For raw blocks whose sources are mostly in the nearest caches: one group ahead, with two thirds of the instructions of the kernel below.
-typedef struct { const uint8_t *tokens, *classes, *nears, *fars, *literals, *nears_before, *fars_before; uint8_t* out; uint64x2_t carry, next, before; } izc_near;  // Next: negative distances.
+// A group's lengths and literal counts, in lanes that also hold their running sums: of 16 bits in entropy blocks, else of 8.
+IZC_INLINE uint64_t izc_neon_lengths(const uint8_t* tokens, uint32_t layout, uint64_t* counts) {
+    if (layout >= IZC_UNPACKED) { const uint64_t f = izc_load64(tokens), low = 0x00ff00ff00ff00ffu; *counts = f >> 8 & low; return f & low; }
+    const uint32_t f = izc_load32(tokens); *counts = izc_literal_counts(f, layout); return f & 0x1f1f1f1f;
+}
+
+// For small frames, and raw blocks whose sources are mostly in the nearest caches: one group ahead, with two thirds of the instructions of the kernel below.
+typedef struct { const uint8_t *tokens, *classes, *nears, *fars, *literals, *nears_before, *fars_before, *previous; uint8_t* out; uint64x2_t carry, next, before; } izc_near;  // Next: negative distances.
 IZC_INLINE void izc_near_resolve(izc_near* k, uint32x4_t window, bool tiny) {
     const uint8_t* control = izc_class_controls[tiny][*k->classes++]; const uint8x16x2_t from = izc_neon_sources(k->nears, k->fars, k->carry);
     k->before = k->carry; k->nears_before = k->nears; k->fars_before = k->fars; k->nears += control[24]; k->fars += control[25];
     k->next = vreinterpretq_u64_u32(vsubq_u32(vorrq_u32(vreinterpretq_u32_u8(vqtbl2q_u8(from, vld1q_u8(control))), window), vdupq_n_u32(IZC_BIAS(tiny)))); k->carry = vreinterpretq_u64_u8(vqtbl2q_u8(from, vld1q_u8(control + 16)));
 }
 IZC_INLINE void izc_near_one(izc_near* k, uint32_t count, uint32_t length, int64_t distance, uint32_t layout, bool tiny) {
-    izc_neon_literals(k->out, k->literals, NULL, layout); k->literals += count; k->out += count; izc_neon_match(k->out, k->out + distance, tiny); k->out += length;
+    izc_neon_literals(k->out, k->literals, tiny && k->out - k->previous < 16 ? k->out - 16 : k->previous, layout); k->literals += count; k->out += count; izc_neon_match(k->out, k->out + distance, tiny); k->out += length; k->previous = k->out + distance;
 }
 IZC_INLINE void izc_near_group(izc_near* k, uint32x4_t window, uint32_t layout, bool tiny) {
-    const int64_t a = (int64_t)vgetq_lane_u64(k->next, 0), b = (int64_t)vgetq_lane_u64(k->next, 1); const uint32_t f = izc_load32(k->tokens), counts = izc_literal_counts(f, layout); k->tokens += 4; izc_near_resolve(k, window, tiny);
-    izc_near_one(k, counts & 15, f & 31, (int32_t)a, layout, tiny); izc_near_one(k, counts >> 8 & 15, f >> 8 & 31, a >> 32, layout, tiny);
-    izc_near_one(k, counts >> 16 & 15, f >> 16 & 31, (int32_t)b, layout, tiny); izc_near_one(k, counts >> 24, f >> 24 & 31, b >> 32, layout, tiny);
+    const int64_t a = (int64_t)vgetq_lane_u64(k->next, 0), b = (int64_t)vgetq_lane_u64(k->next, 1); uint64_t n; const uint64_t f = izc_neon_lengths(k->tokens, layout, &n); const uint32_t w = layout >= IZC_UNPACKED ? 16 : 8; k->tokens += w / 2; izc_near_resolve(k, window, tiny);
+    izc_near_one(k, n & 31, f & 31, (int32_t)a, layout, tiny); izc_near_one(k, n >> w & 31, f >> w & 31, a >> 32, layout, tiny);
+    izc_near_one(k, n >> 2 * w & 31, f >> 2 * w & 31, (int32_t)b, layout, tiny); izc_near_one(k, n >> 3 * w & 31, f >> 3 * w & 31, b >> 32, layout, tiny);
 }
 IZC_INLINE bool izc_execute_near(izc_lz* s, uint32_t groups, uint32_t layout, bool tiny) {
     const uint32x4_t window = vdupq_n_u32(s->window); const ptrdiff_t mature = (ptrdiff_t)(~s->window & IZC_CODES) + 32; const uint8_t *const low = s->low, *const end = s->classes + groups;
-    const uint64x2_t start = vdupq_n_u64(IZC_REPEATS(s->rep0, s->rep1)); izc_near k = {s->tokens, s->classes, s->nears, s->fars, s->literals, NULL, NULL, s->out, start, start, start};
+    const uint64x2_t start = vdupq_n_u64(IZC_REPEATS(s->rep0, s->rep1)); izc_near k = {s->tokens, s->classes, s->nears, s->fars, s->literals, NULL, NULL, s->out - IZC_BIAS(tiny) + (s->rep0 | s->window), s->out, start, start, start};
     izc_near_resolve(&k, window, tiny);
     while (k.classes <= end) {
         if (IZC_LIKELY(k.out - low >= mature)) { do izc_near_group(&k, window, layout, tiny); while (k.classes <= end); break; }
-        if (vminvq_s32(vreinterpretq_s32_u64(k.next)) >= low - k.out) { izc_near_group(&k, window, layout, tiny); continue; }
-        int32_t distance[4]; vst1q_s32(distance, vreinterpretq_s32_u64(k.next)); izc_cursors c = {k.out, k.literals}; const uint32_t f = izc_load32(k.tokens), counts = izc_literal_counts(f, layout);
-        for (uint32_t i = 0; i < 4; ++i) if (!izc_execute_one(&c, low, (f >> 8 * i & 31) | (counts >> 8 * i & 15) << 8, (uint32_t)-distance[i], 0)) return false;
-        k.out = c.out; k.literals = c.literals; k.tokens += 4; izc_near_resolve(&k, window, tiny);
+        if (vminvq_s32(vreinterpretq_s32_u64(k.next)) >= low - k.out && (layout != IZC_SUBTRACTED || (size_t)(k.out - low) >= izc_max((size_t)(k.out - k.previous), 16))) { izc_near_group(&k, window, layout, tiny); continue; }
+        int32_t distance[4]; vst1q_s32(distance, vreinterpretq_s32_u64(k.next)); izc_cursors c = {k.out, k.literals}; uint64_t n; const uint64_t f = izc_neon_lengths(k.tokens, layout, &n); const uint32_t w = layout >= IZC_UNPACKED ? 16 : 8;
+        for (uint32_t i = 0; i < 4; ++i) { if (!izc_execute_one(&c, low, (uint32_t)(f >> w * i & 31) | (uint32_t)(n >> w * i & 31) << 8, (uint32_t)-distance[i], layout == IZC_SUBTRACTED ? (uint32_t)(c.out - k.previous) : 0)) return false; k.previous = c.out + distance[i]; }
+        k.out = c.out; k.literals = c.literals; k.tokens += w / 2; izc_near_resolve(&k, window, tiny);
     }
     const uint64_t repeats = vgetq_lane_u64(k.before, 0); s->rep0 = repeats & IZC_CODES; s->rep1 = repeats >> 24 & IZC_CODES;
     s->out = k.out; s->literals = k.literals; s->tokens = k.tokens; s->classes = end; s->nears = k.nears_before; s->fars = k.fars_before; return true;
@@ -693,11 +699,6 @@ typedef struct {
     uint64_t early;  // A bit for each group that has a source before low.
     uint32x4_t at; uint64x2_t carry;
 } izc_neon;
-// A group's lengths and literal counts, in lanes that also hold their running sums: of 16 bits in entropy blocks, else of 8.
-IZC_INLINE uint64_t izc_neon_lengths(const uint8_t* tokens, uint32_t layout, uint64_t* counts) {
-    if (layout >= IZC_UNPACKED) { const uint64_t f = izc_load64(tokens), low = 0x00ff00ff00ff00ffu; *counts = f >> 8 & low; return f & low; }
-    const uint32_t f = izc_load32(tokens); *counts = izc_literal_counts(f, layout); return f & 0x1f1f1f1f;
-}
 IZC_INLINE void izc_neon_resolve(izc_neon* k, uint32_t* to, uint32x4_t window, uint32x4_t least, bool young, uint32_t layout, bool tiny) {
     const uint8_t* control = izc_class_controls[tiny][*k->classes++]; const uint8x16x2_t from = izc_neon_sources(k->nears, k->fars, k->carry); k->nears += control[24]; k->fars += control[25];
     const uint32x4_t code = vorrq_u32(vreinterpretq_u32_u8(vqtbl2q_u8(from, vld1q_u8(control))), window); k->carry = vreinterpretq_u64_u8(vqtbl2q_u8(from, vld1q_u8(control + 16)));
@@ -724,7 +725,7 @@ IZC_INLINE bool izc_neon_copy(izc_neon* k, const uint32_t* source, uint32_t behi
 }
 IZC_INLINE bool izc_execute_neon(izc_lz* s, uint32_t groups, uint32_t layout, bool tiny) {
     // Raw blocks hold their near offsets right behind the far ones: fewer than three far in sixteen commands?
-    if (layout < IZC_UNPACKED && (tiny || 4 * (s->nears - s->fars) < 9 * (ptrdiff_t)groups)) return izc_execute_near(s, groups, layout, tiny);
+    if (tiny || (layout < IZC_UNPACKED && 4 * (s->nears - s->fars) < 9 * (ptrdiff_t)groups)) return izc_execute_near(s, groups, layout, tiny);
     const uint8_t *const base = s->out - IZC_BIAS(tiny), *const low = s->low; const bool young = s->out - low < (ptrdiff_t)(~s->window & IZC_CODES) + 32; izc_ring ring;
     izc_neon k = {base, s->tokens, s->tokens, s->nears, s->fars, s->classes, s->literals, base + (s->rep0 | s->window), s->out, 0, vdupq_n_u32(0), vdupq_n_u64(IZC_REPEATS(s->rep0, s->rep1))};
     const uint32x4_t window = vdupq_n_u32(s->window), least = vdupq_n_u32(IZC_BIAS(tiny) - (uint32_t)izc_min((size_t)(s->out - low), IZC_BIAS(tiny)));  // Base may lie before address zero.
