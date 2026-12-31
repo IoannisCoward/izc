@@ -110,6 +110,8 @@ Levels 5–10 draw on one structure: rows of twelve positions, a cache line each
 
 Levels 5–9 take the match that saves the most bits, at prices that differ between raw and entropy-coded output, after a look at the next position or two unless it is long already: 8 bytes at level 5, up to 48 at level 9. Levels 7–9 also try the latest nearby position with four equal bytes, worth 0.5%. Level 9 alternates between two neighbouring rows, for twice the candidates: +0.85% ratio for a quarter of the speed.
 
+**Matches that decode slowly cost more** in raw blocks from level 1 up. One from the last 64 bytes waits for stores that are still on their way to the cache; one from more than 1 MiB back may miss it. At levels 1–4 they have to be four bytes longer than others. Above, both pay about a byte, and at levels 5–9 a far match pays another where the literals it replaces would have fitted the next token anyway. On Zen 5, the first 16 MB of each file of Silesia decode 5–9% faster for 0.3–1.1% of ratio, a second corpus of binaries, logs and JSON 12–15% for 0.4–1.0%. Levels 5–9 compress 3–7% slower. Levels 1–4 gain 2–4% and 5% for 0.3–0.45% and 0.8–1.2%, and compress as fast as before. A higher price for all matches gave 5–10% for 1.2–1.8%. Level 0 trades worse, as does entropy coding, and both go without; the levels below find only long matches.
+
 Levels 10–12 take the cheapest path through each 64 KiB segment, with repeats tracked along every path; with entropy on, prices follow the statistics of earlier segments. Level 10 searches the rows, 11 and 12 binary trees. At equal cost in ratio, rows are faster than shallow trees. Without matches of three and four bytes (1.6%) and matches that start inside the one before (2.6%), the path would be no smaller than the lazy one.
 
 Mispredicted branches took up to half the time of these searches, so:
@@ -132,13 +134,13 @@ Entropy coding adds about 0.4 ns per input byte. Code lengths come from Huffman'
 
 ## Limits
 
-Decoding is bound by memory: 0.4–0.5 demand fills from L3 per command. If every match source were cached, a 4 MiB window would decode 18% faster and a 16 MiB window 42% faster. Neither resolving further ahead, prefetching nor pricing far matches higher captured any of it. Window size is the useful control, hence 4 MiB up to level 11, and less below level 5.
+Decoding is bound by memory: 0.4–0.5 demand fills from L3 per command. If every match source were cached, a 4 MiB window would decode 18% faster and a 16 MiB window 42% faster. Neither resolving further ahead nor prefetching captured any of it; a price on far matches, below, does some. Window size is the useful control, hence 4 MiB up to level 11, and less below level 5.
 
 ## Rejected, with measurements
 
 - Windows of 64 KiB to 1 MiB at level 0, meant to keep match sources in L2: up to 5% off the ratio, decode unchanged. Smaller hash tables there gain no more than longer strides do.
 - Repeat flags in the token, or scalar repeat selection: decode −17 to −37%.
-- In raw blocks of large frames, a least offset of 16 instead of 32: −0.8% size, −2 to −4% decode; in entropy blocks −0.55 to −0.85%, −7 to −9%. Offsets 8–31 for matches no longer than the offset: −0.6 to −0.9%, −5 to −10%, from loads that wait for the stores before them. Subtractive literals in raw blocks: −0.6%, −4%.
+- In raw blocks of large frames, a least offset of 16 instead of 32: −0.8% size, −2 to −4% decode; in entropy blocks −0.55 to −0.85%, −7 to −9%. Offsets 8–31 for matches no longer than the offset: −0.6 to −0.9%, −5 to −10%, from loads that wait for the stores before them. Offsets below 32 at a price of a byte: −0.3% on Silesia and −1.3 to −1.9% on binaries and text formats, for an estimated 2–3% of decode, up to 7% on binaries. That is the rate at which the price on slow matches trades already, without another format. Subtractive literals in raw blocks: −0.6%, −4%.
 - 64-byte match copies: decode −8 to −11%, as much as the 9% fewer commands gain.
 - In entropy blocks, a third repeat, and tokens split into their two fields: not worth their cost.
 - 12- or 14-bit near class, 4/4 and 2/6 tokens, offsets conditioned on length, logarithmic offset buckets: no gain.

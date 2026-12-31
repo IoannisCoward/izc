@@ -596,17 +596,21 @@ IZC_INLINE IZC_AVX2 uint64_t izc_split_avx2(uint32_t tokens) { return _pdep_u64(
     } \
     IZC_INLINE TARGET bool izc_execute_##T(izc_lz* s, uint32_t groups, uint32_t layout, bool tiny) { \
         const uint32_t bias = IZC_BIAS(tiny); \
-        const __m128i window = _mm_set1_epi32((int32_t)s->window), start = _mm_cvtsi64_si128((int64_t)IZC_REPEATS(s->rep0, s->rep1)); const ptrdiff_t mature = (ptrdiff_t)(~s->window & IZC_CODES) + 32; \
+        const __m128i window = _mm_set1_epi32((int32_t)s->window), start = _mm_cvtsi64_si128((int64_t)IZC_REPEATS(s->rep0, s->rep1)), never = _mm_set1_epi32(INT32_MAX); __m128i least = never; \
         const uint8_t *const low = s->low, *const end = s->classes + groups; const bool subtract = layout == IZC_SUBTRACTED; \
         izc_x86 k = {s->tokens, s->classes, s->nears, s->fars, s->literals, NULL, NULL, s->out, start, start, start, s->rep0 | s->window}; \
         izc_resolve_##T(&k, window, tiny); \
         while (k.classes <= end) { \
-            if (IZC_LIKELY(k.out - low >= mature)) { do izc_group_##T(&k, window, layout, tiny); while (k.classes <= end); break; } \
-            const __m128i reach = _mm_set1_epi32((int32_t)(bias - (k.out - low))); \
-            if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_max_epu32(k.next, reach), k.next)) == 0xffff && (!subtract || k.out - low >= (ptrdiff_t)izc_max(bias - k.previous, 16))) { izc_group_##T(&k, window, layout, tiny); continue; } \
-            izc_codes code; memcpy(&code, &k.next, sizeof code); const izc_cursors at = {k.out, k.literals}, exact = izc_execute_checked(at, low, izc_fields_##T(k.tokens, layout), code, bias, subtract ? bias - k.previous : 0); \
-            if (!exact.out) return false; \
-            k.out = exact.out; k.literals = exact.literals; k.tokens += layout >= IZC_UNPACKED ? 8 : 4; k.previous = code.of[3]; izc_resolve_##T(&k, window, tiny); \
+            /* Codes from the least on have offsets that the output held when it was last set, so it is only set anew once one is below. */ \
+            if (!IZC_LIKELY(!_mm_movemask_epi8(_mm_cmpgt_epi32(least, k.next)))) { \
+                least = _mm_set1_epi32((int32_t)(bias - izc_min((size_t)(k.out - low), bias))); \
+                if (_mm_movemask_epi8(_mm_cmpgt_epi32(least, k.next)) || (subtract && k.out - low < (ptrdiff_t)izc_max(bias - k.previous, 16))) { \
+                    izc_codes code; memcpy(&code, &k.next, sizeof code); const izc_cursors at = {k.out, k.literals}, exact = izc_execute_checked(at, low, izc_fields_##T(k.tokens, layout), code, bias, subtract ? bias - k.previous : 0); \
+                    if (!exact.out) return false; \
+                    k.out = exact.out; k.literals = exact.literals; k.tokens += layout >= IZC_UNPACKED ? 8 : 4; k.previous = code.of[3]; izc_resolve_##T(&k, window, tiny); least = never; continue; \
+                } \
+            } \
+            izc_group_##T(&k, window, layout, tiny); \
         } \
         /* Drop the look-ahead. */ \
         const uint64_t repeats = (uint64_t)_mm_cvtsi128_si64(k.before); s->rep0 = repeats & IZC_CODES; s->rep1 = repeats >> 24 & IZC_CODES; \
@@ -975,7 +979,7 @@ typedef struct { izc_input in; uint8_t *keep, *spare; izc_codebook* books; bool 
 
 // Sizes come as the least and what each has more, in as many bits as the largest needs. Padded has room for the payload and 65 bytes.
 static izc_error izc_open_lanes(izc_streams* s, size_t after, uint8_t* padded) {
-    uint64_t head, total = 0; IZC_TRY(izc_varint(&s->in, &head)); const uint32_t bits = head & 31; const uint64_t least = head >> 5; uint32_t size[IZC_LANES]; if (bits > 24 || least > izc_left(&s->in)) return IZC_CORRUPT;
+    uint64_t head, total = 0; if (izc_varint(&s->in, &head)) return IZC_CORRUPT; const uint32_t bits = head & 31; const uint64_t least = head >> 5; uint32_t size[IZC_LANES]; if (bits > 24 || least > izc_left(&s->in)) return IZC_CORRUPT;
     const uint8_t* p = izc_take(&s->in, (IZC_LANES * bits + 7) / 8); if (!p) return IZC_CORRUPT;
     for (uint32_t k = 0, at = 0; k < IZC_LANES; ++k) { uint32_t more = 0; for (uint32_t i = 0; i < bits; ++i, ++at) more |= (p[at / 8] >> at % 8 & 1u) << i; total += size[k] = (uint32_t)least + more; }
     if (!(p = izc_take(&s->in, total < SIZE_MAX ? (size_t)total : SIZE_MAX))) return IZC_CORRUPT;
@@ -1019,7 +1023,7 @@ IZC_INLINE bool izc_decode_unit(izc_streams* from, const izc_codebook* book, uin
 }
 // Decodes one unit into dst, writing up to IZC_UNIT_SLACK bytes past it.
 static izc_error izc_read_unit(izc_streams* s, uint32_t stream, uint8_t* dst, size_t room, uint32_t* n) {
-    uint64_t head; izc_input* const in = &s->in; izc_codebook* const book = s->books + stream; IZC_TRY(izc_varint(in, &head)); const uint32_t kind = head & 3; if (head >> 2 > room) return IZC_CORRUPT;
+    uint64_t head; izc_input* const in = &s->in; izc_codebook* const book = s->books + stream; if (izc_varint(in, &head)) return IZC_CORRUPT; const uint32_t kind = head & 3; if (head >> 2 > room) return IZC_CORRUPT;
     *n = (uint32_t)(head < 4 ? room : head >> 2); const uint8_t* next;
     if (kind == IZC_UNIT_RAW) { if (!(next = izc_take(in, *n))) return IZC_CORRUPT; memcpy(dst, next, *n); return IZC_OK; }
     if (kind == IZC_UNIT_SINGLE) { if (!(next = izc_take(in, 1))) return IZC_CORRUPT; memset(dst, *next, *n); return IZC_OK; }
@@ -1276,10 +1280,12 @@ static izc_error izc_decode_frame(izc_decoder* d, uint8_t* dst, size_t capacity,
 
 // ---------------------------------------------------------------- Encoder: Huffman coding
 
-// GCC leaves much of the encoder scalar at -O2.
-#if defined(__OPTIMIZE__) && defined(__GNUC__) && !defined(__clang__)
+// GCC leaves much of the encoder scalar at -O2. Multiplications and additions stay apart, so that all processors get the same output.
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#elif defined(__OPTIMIZE__) && defined(__GNUC__)
 #pragma GCC push_options
-#pragma GCC optimize("O3")
+#pragma GCC optimize("O3", "fp-contract=off")
 #endif
 
 IZC_INLINE uint8_t* izc_put_varint(uint8_t* p, uint64_t x) { for (; x > 127; x >>= 7) *p++ = (uint8_t)(x | 128); *p++ = (uint8_t)x; return p; }
@@ -1406,13 +1412,14 @@ typedef struct {
 IZC_INLINE void izc_command(izc_cursor* c, uint32_t count, uint32_t length, uint32_t kind) {
     c->held = (c->held & 0xff) >> 2 | kind << 6; c->classes[c->commands++ >> 2] = (uint8_t)c->held; *c->tokens[c->entropy ? kind : 0]++ = (uint8_t)(count << 5 | length);
 }
+// What a command without a match takes from a run too long for a token with one.
+IZC_INLINE uint32_t izc_link(const izc_cursor* c, uint32_t run) { return c->entropy && run >= IZC_LINK ? IZC_LINK : (uint32_t)izc_min(run, c->extended ? 15 : IZC_LITERALS); }
 IZC_INLINE void izc_match(izc_cursor* c, uint32_t count, uint32_t length, uint32_t offset, bool tiny) {
+    for (uint32_t n; count > IZC_LITERALS; count -= n) n = izc_link(c, count), izc_command(c, n & 7, 0, IZC_REP0);
     const bool same = offset == c->repeat[0], carries = !same & (offset != c->repeat[1]), close = offset < IZC_NEARER(tiny); const uint32_t code = IZC_BIAS(tiny) - offset;
     izc_store32(c->nears, code); izc_store32(c->fars, code); c->nears += IZC_NEAR_BYTES(tiny) * (carries & close); c->fars += (IZC_NEAR_BYTES(tiny) + 1) * (carries & !close);
     c->repeat[1] = same ? c->repeat[1] : c->repeat[0]; c->repeat[0] = offset; izc_command(c, count, length, carries ? (close ? IZC_NEAR : IZC_FAR) : (same ? IZC_REP0 : IZC_REP1));
 }
-// What a command without a match takes from a run too long for a token with one.
-IZC_INLINE uint32_t izc_link(const izc_cursor* c, uint32_t run) { return c->entropy && run >= IZC_LINK ? IZC_LINK : (uint32_t)izc_min(run, c->extended ? 15 : IZC_LITERALS); }
 // Entropy blocks choose at their end between literals and their differences from the last command's source.
 IZC_INLINE void izc_copy_literals(izc_cursor* c, const uint8_t* src, uint32_t count) {
     const ptrdiff_t back = (ptrdiff_t)izc_max(c->repeat[0], 16); uint32_t k = 0;
@@ -1429,7 +1436,7 @@ typedef struct { uint32_t count[256], bytes; float cost, least, symbols; } izc_p
 
 // Prices in 1/256 bit. By literals before a command: their token field, and what one more adds. By match length: the links after its first
 // token.
-typedef struct { int32_t token[4][256], literal[256], plane[5][256], another[256], rest[256]; uint8_t field[256]; bool entropy, tiny, subtract; uint32_t coding; } izc_prices;
+typedef struct { int32_t token[4][256], literal[256], plane[5][256], another[256], rest[256]; uint8_t field[256]; bool entropy, tiny, subtract; uint32_t coding; int32_t fresh; } izc_prices;
 typedef struct { uint64_t kinds[4], tokens[4][256], literals[2][256], planes[5][256]; } izc_counts;  // Planes: low and high bytes of near offsets, then of far ones.
 typedef struct { uint32_t length, offset; } izc_found;
 typedef struct { uint32_t begin, end, triple; } izc_list;  // Triple: distance of a nearer three-byte match.
@@ -1578,9 +1585,8 @@ IZC_NOINLINE izc_cursor izc_split(izc_encoder* e, izc_cursor from, const uint8_t
     while (count + length) {
         // Flushing may drop a block's commands, and with them its repeats: izc_match classifies afterwards.
         const uint32_t rest = c->room; if (count >= rest) { izc_finish(e, literals, rest); literals += rest; count -= rest; continue; }
-        const bool link = count > IZC_LITERALS; const uint32_t run = link ? izc_link(c, count) : count, part = link ? 0 : (uint32_t)izc_min((length - 1) % IZC_MATCH + 1, rest - run); c->room -= run + part;
-        izc_append(e, literals, run, true); literals += run; count -= run; length -= part;
-        if (link) izc_command(c, run & 7, 0, IZC_REP0); else izc_match(c, run, part, offset, c->tiny);
+        const uint32_t part = (uint32_t)izc_min((length - 1) % IZC_MATCH + 1, rest - count); c->room -= count + part;
+        izc_append(e, literals, count, true); literals += count; izc_match(c, count, part, offset, c->tiny); count = 0; length -= part;
     }
     if (young) c->longest = 0;  // Differences still have nothing to refer to.
     return *c;
@@ -1589,7 +1595,6 @@ IZC_NOINLINE izc_cursor izc_split(izc_encoder* e, izc_cursor from, const uint8_t
 IZC_INLINE void izc_sequence(izc_encoder* e, izc_cursor* c, const uint8_t* literals, uint32_t count, uint32_t length, uint32_t offset, bool tiny) {
     const uint32_t total = count + length; if (!IZC_LIKELY(total <= c->room && total <= c->longest && c->commands <= c->most)) { *c = izc_split(e, *c, literals, count, length, offset); return; }
     c->room -= total; izc_copy_literals(c, literals, count);
-    for (uint32_t n; count > IZC_LITERALS; count -= n) n = izc_link(c, count), izc_command(c, n & 7, 0, IZC_REP0);
     // The remainder comes first: its cost hardly depends on where it is, and the links that follow are then all alike.
     const uint32_t links = (length - 1) / IZC_MATCH; izc_match(c, count, length - links * IZC_MATCH, offset, tiny);
     for (uint32_t k = 0; k < links; ++k) izc_command(c, 0, IZC_MATCH, IZC_REP0);
@@ -1630,6 +1635,10 @@ IZC_INLINE uint32_t izc_extension(const uint8_t* a, const uint8_t* b, uint32_t n
 }
 IZC_INLINE bool izc_in_reach(uint32_t offset, uint32_t least, uint32_t window) { return offset - least <= window - least; }
 
+// Without entropy coding, matches pay for the time that they cost decoders. One of the last few bytes has to wait until these are in the cache,
+// and one of long ago may not be there anymore.
+enum { IZC_FRESH = 64, IZC_STALE = 1 << 20 };
+
 // A table whose slots hold the latest one, two or four positions whose first bytes hash to them, the newest lowest.
 typedef struct { const uint8_t* src; uint32_t *slots, shift, unused, ways; } izc_direct;
 typedef struct { uint64_t low, high; } izc_slot;
@@ -1655,7 +1664,7 @@ IZC_INLINE uint32_t izc_last(const izc_encoder* e, const uint8_t* src, uint32_t 
 // 2^skip strides' worth of bytes without a match.
 IZC_INLINE uint32_t izc_greedy(izc_encoder* e, const uint8_t* src, uint32_t begin, uint32_t n, uint32_t prefix, uint32_t skip, uint32_t looks, uint32_t stride, uint32_t ways, bool tiny) {
     const uint32_t least = IZC_LEAST(tiny);
-    const uint32_t last = izc_last(e, src, n, 48), window = e->window, unused = 64 - 8 * prefix; uint32_t pos = (uint32_t)izc_max(begin, least), anchor = begin;
+    const bool picky = prefix < 8 && !tiny && !e->entropy; const uint32_t last = izc_last(e, src, n, 48), window = e->window, unused = 64 - 8 * prefix; uint32_t pos = (uint32_t)izc_max(begin, least), anchor = begin;
     const izc_direct t = {src, (uint32_t*)(void*)izc_aligned(e->table.data), 64 - e->hash_bits, unused, ways}; izc_cursor out = e->at;
 #define IZC_EXTEND(p, offset) izc_extension(src + (p), src + (p) - (offset), n - (p))
     while (pos <= last) {
@@ -1678,7 +1687,8 @@ IZC_INLINE uint32_t izc_greedy(izc_encoder* e, const uint8_t* src, uint32_t begi
                 if (!IZC_LIKELY(offset >= least)) izc_direct_set(&t, h, slot), next_slot = izc_direct_get(&t, g);
                 else if (IZC_LIKELY(offset <= window)) length = IZC_EXTEND(pos, offset);
                 for (uint32_t k = 1; k < ways; ++k) { const uint32_t o = pos - IZC_WAY(slot, k); if (izc_in_reach(o, least, window)) { const uint32_t l = IZC_EXTEND(pos, o); if (l > length) length = l, offset = o; } }
-                if (length >= prefix) {
+                // Matches that decode slowly have to save more.
+                if (length >= prefix + (picky && (offset < IZC_FRESH || offset >= IZC_STALE) ? 4 : 0)) {
                     if (looks && step == 1) {
                         izc_slot rivals = next_slot; uint64_t i = g;
                         for (uint32_t p = next, look = 1;; ++look) {
@@ -1769,8 +1779,8 @@ IZC_INLINE uint32_t izc_row_find(izc_place at, uint32_t p, uint32_t found[16], b
 
 // Approximate bits a match saves: byte per byte, less command and its offset. One that starts later has to save patience more per position.
 typedef struct { int32_t bits; uint32_t length, offset; } izc_choice;
-typedef struct { const uint8_t* src; izc_row* rows; uint32_t *recent, bits, n, last, window, sides, least, nearest; int32_t byte, command, nearer, farther, patience; } izc_lazy_state;  // Nearest: the first offset of the far class.
-IZC_INLINE void izc_offer(const izc_lazy_state* s, izc_choice* best, uint32_t length, uint32_t offset, int32_t cost) { const int32_t bits = s->byte * (int32_t)length - s->command - cost; if (bits > best->bits) best->bits = bits, best->length = length, best->offset = offset; }
+typedef struct { const uint8_t* src; izc_row* rows; uint32_t *recent, bits, n, last, window, sides, least, nearest; int32_t byte, command, nearer, farther, patience, fresh, stale; } izc_lazy_state;  // Nearest: the first offset of the far class.
+IZC_INLINE void izc_offer(const izc_lazy_state* s, izc_choice* best, uint32_t length, uint32_t offset, int32_t cost) { const int32_t bits = s->byte * (int32_t)length - s->command - cost - (offset < IZC_FRESH ? s->fresh : 0); if (bits > best->bits) best->bits = bits, best->length = length, best->offset = offset; }
 IZC_INLINE uint32_t* izc_recent(const izc_lazy_state* s, uint32_t p) { return s->recent + (izc_load32(s->src + p) * 2654435761u >> 17); }
 IZC_INLINE void izc_prefetch_rows(const izc_lazy_state* s, uint32_t p) { for (uint32_t side = 0; side < s->sides; ++side) IZC_PREFETCH(izc_find_row(s->rows, s->bits, s->src + izc_min(p + IZC_ROWS_AHEAD, s->last), side).row); }
 // The match at p that saves most among both repeats, the rows' and, if there is a table of them, the latest nearby with four equal bytes.
@@ -1793,17 +1803,19 @@ IZC_INLINE izc_choice izc_search(const izc_lazy_state* s, const uint32_t* repeat
     uint32_t beat = best.length > 4 ? best.length : 4, tail = (uint32_t)izc_min(beat, limit - 1) - 3;
     for (uint32_t k = 0; k < count; ++k) {
         const uint32_t offset = from[k]; if (!izc_in_reach(offset, s->least, s->window) || izc_load32(here - offset + tail) != izc_load32(here + tail)) continue;
-        const uint32_t length = izc_prefix(here, here - offset, limit); if (length > beat) beat = length, tail = (uint32_t)izc_min(beat, limit - 1) - 3, izc_offer(s, &best, length, offset, offset < s->nearest ? s->nearer : s->farther);
+        const uint32_t length = izc_prefix(here, here - offset, limit); if (length > beat) beat = length, tail = (uint32_t)izc_min(beat, limit - 1) - 3, izc_offer(s, &best, length, offset, offset < s->nearest ? s->nearer : offset < IZC_STALE ? s->farther : s->stale);
     }
     return best;
 }
 // Takes the best match at a position, unless one of the next `looks` does better or it has `enough` bytes. Positions inside a match are stored
 // `stride` apart.
 IZC_INLINE uint32_t izc_lazy(izc_encoder* e, const uint8_t* src, uint32_t begin, uint32_t n, uint32_t looks, uint32_t stride, uint32_t enough, bool nearby, uint32_t sides, bool avx512, bool tiny) {
-    izc_lazy_state s = {src, (izc_row*)izc_aligned(e->table.data), nearby ? (uint32_t*)e->recent.data : NULL, e->hash_bits, n, izc_last(e, src, n, 16), e->window, sides, IZC_LEAST(tiny), IZC_NEARER(tiny), 8, 10, tiny ? 8 : 16, tiny ? 16 : 24, 0};
-    if (e->entropy) s.byte = 6, s.command = 6, s.nearer = tiny ? 7 : 13, s.farther = tiny ? 13 : 19, s.patience = 3;
+    izc_lazy_state s = {src, (izc_row*)izc_aligned(e->table.data), nearby ? (uint32_t*)e->recent.data : NULL, e->hash_bits, n, izc_last(e, src, n, 16), e->window, sides, IZC_LEAST(tiny), IZC_NEARER(tiny), 8, 10, tiny ? 8 : 16, tiny ? 16 : 24, 0, 8, 0};
+    if (e->entropy) s.byte = 6, s.command = 6, s.nearer = tiny ? 7 : 13, s.farther = s.stale = tiny ? 13 : 19, s.patience = 3, s.fresh = 0;
     uint32_t pos = (uint32_t)izc_max(begin, s.least), anchor = begin; izc_cursor out = e->at;
     while (pos <= s.last) {
+        // Doing without a far match saves a command, unless the literals before it nearly fill one anyway.
+        if (!e->entropy && !tiny) { const int32_t more = (pos - anchor) % IZC_LITERALS < 4 ? 8 : 0; s.farther = 24 + more; s.stale = s.farther + more; }
         izc_choice best = izc_search(&s, out.repeat, pos, avx512); if (!best.bits) { pos += (uint32_t)izc_min(1 + ((pos - anchor) >> 8), 32); continue; }
         uint32_t skip = 0, look = 1;
         for (; look <= skip + looks && best.length < enough && pos + look <= s.last; ++look) { const izc_choice other = izc_search(&s, out.repeat, pos + look, avx512); if (other.bits > best.bits + (int32_t)(look - skip) * s.patience) best = other, skip = look; }
@@ -1922,10 +1934,10 @@ static int32_t izc_link_price(const izc_prices* p, uint32_t n) { const izc_run r
 static void izc_chain_prices(izc_prices* p) {
     for (uint32_t n = 0; n < 256; ++n) p->field[n] = (uint8_t)(izc_split_run(n, p->entropy).rest << 5), p->another[n] = izc_link_price(p, n + 1) - izc_link_price(p, n), p->rest[n] = n ? (int32_t)((n - 1) / IZC_MATCH) * p->token[IZC_REP0][IZC_MATCH] : 0;
 }
-// Each coded byte costs `price` bytes in decoding time.
+// Each coded byte costs `price` bytes in decoding time. Another far offset also displaces a repeat.
 static void izc_reset_prices(izc_prices* p, bool entropy, bool tiny, float price) {
-    p->entropy = entropy; p->tiny = tiny; p->coding = (uint32_t)(price * 2048); p->subtract = false;
-    for (uint32_t s = 0; s < 256; ++s) { for (uint32_t k = 0; k < 4; ++k) p->token[k][s] = 10 * 256; for (uint32_t k = 0; k < 5; ++k) p->plane[k][s] = 8 * 256; p->literal[s] = 8 * 256; }
+    p->entropy = entropy; p->tiny = tiny; p->coding = (uint32_t)(price * 2048); p->subtract = false; p->fresh = entropy ? 0 : 10 * 256;
+    for (uint32_t s = 0; s < 256; ++s) { for (uint32_t k = 0; k < 4; ++k) p->token[k][s] = 10 * 256; for (uint32_t k = 0; k < 5; ++k) p->plane[k][s] = (entropy || k < 4 ? 8 : s < 256 - (IZC_STALE >> 16) ? 14 : 10) * 256; p->literal[s] = 8 * 256; }
     izc_chain_prices(p);
 }
 IZC_INLINE int32_t izc_offset_price(const izc_prices* p, uint32_t distance) {
@@ -2063,7 +2075,7 @@ IZC_INLINE void izc_solve(izc_encoder* e, const uint8_t* src, uint32_t from, uin
             // A match may end anywhere in its second token's worth, beyond that only where it must.
 #define IZC_REACH(l) do { const uint32_t izc_l = (l); const int32_t c = here + base + token[(izc_l - 1) % IZC_MATCH + 1] + P->rest[izc_l]; if (c < cost[i + izc_l]) cost[i + izc_l] = c, far_step[i + izc_l] = izc_l << 24 | distance; } while (0)
 #define IZC_OFFER(N, KIND, DISTANCE, BASE) do { \
-                const uint32_t length = (N), distance = (DISTANCE); const int32_t *const token = P->token[KIND] + row, base = (BASE); if (length > most) most = length; IZC_BY(width, offer, &front, token, base, (int32_t)izc_min(length, IZC_MATCH), distance); \
+                const uint32_t length = (N), distance = (DISTANCE); const int32_t *const token = P->token[KIND] + row, base = (BASE) + (distance < IZC_FRESH ? P->fresh : 0); if (length > most) most = length; IZC_BY(width, offer, &front, token, base, (int32_t)izc_min(length, IZC_MATCH), distance); \
                 if (!IZC_LIKELY(length <= IZC_MATCH)) { for (uint32_t izc_k = IZC_MATCH + 1; izc_k <= length && izc_k <= 2 * IZC_MATCH; ++izc_k) IZC_REACH(izc_k); IZC_REACH(length); } } while (0)
             const izc_list* const list = e->lists + i; const uint32_t triple = list->triple ? list->triple : least;
             IZC_OFFER(list->triple ? (uint32_t)izc_min(3u + (at[3] == at[3 - (int32_t)triple]), room) : 0, IZC_NEAR, triple, izc_offset_price(P, triple));
@@ -2519,7 +2531,9 @@ static size_t izc_make_dictionary(uint8_t* dst, size_t capacity, const uint8_t* 
     }
     izc_encoder_free(e); free(text); free(out); free(segments); free(inside); free(seen); return result;
 }
-#if defined(__OPTIMIZE__) && defined(__GNUC__) && !defined(__clang__)
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT DEFAULT
+#elif defined(__OPTIMIZE__) && defined(__GNUC__)
 #pragma GCC pop_options
 #endif
 
