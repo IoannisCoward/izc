@@ -9,12 +9,12 @@
 
 **IZC (IZ compression) is a codec built to be your default.**
 
-- **Speed.** Decodes at up to 20 GB/s on one core. Twice as fast as LZ4, or Zstandard's ratios at three times its speed.
-- **Safety.** Fuzzed and sanitized in C. In Rust, the decoder's two unsafe loops are [proven](DESIGN.md#rust) to stay in bounds.
-- **Ease.** One C11 header, no dependencies. Also for C++20, Rust and the command line.
+- **Speed.** Breakthrough decompression at up to 20 GB/s, 2× LZ4 and 3× Zstandard on comparable modes, and faster to compress than either. Whether the priority is ratio, compression speed or decompression speed, it Pareto-dominates both across nearly all tradeoffs.
+- **Safety.** Extensively tested, fuzzed and sanitized in C. The Rust implementation uses exactly the same algorithm, decodes practically as fast, and its decoder is [proven](DESIGN.md#rust) memory-safe: by Rust itself, and by proofs in Kani and Z3 for the two loops that need `unsafe` to be this fast.
 - **Features.** Streaming, threads, dictionaries, patches, checksums.
-- **Support.** Tuned for SSE4.1, AVX2, AVX-512 and NEON. Plain C everywhere else.
-- **Upkeep.** A documented format that stays readable, and someone whose job is to keep it that way.
+- **Ease.** One C11 header of 2,600 lines, no dependencies. Also for C++20, Rust and the command line.
+- **Support.** Kernels tuned for SSE4.1, AVX2, AVX-512, and NEON on ARM. Plain C everywhere else.
+- **Maintenance.** A documented format that will stay readable, and a person dedicated to making IZC a success in the long term.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/plots/decode-dark.svg">
