@@ -73,7 +73,7 @@ IZC_API izc_decoder* izc_decoder_new(void);
 IZC_API void izc_decoder_free(izc_decoder* decoder);
 // For frames that name this dictionary; null for none.
 IZC_API void izc_decoder_use(izc_decoder* decoder, const izc_dictionary* dictionary);
-IZC_API izc_result izc_decoder_run(izc_decoder* decoder, void* dst, size_t capacity, const void* src, size_t size);
+IZC_API izc_result izc_decoder_run(izc_decoder* decoder, void* dst, size_t capacity, const void* src, size_t size);  // Abandons a stream.
 
 // Streaming: push the frame in pieces of any size, each repeatedly until all of it is read, until `done`. Output is valid until the next call.
 // A reset starts a new frame, and is due after an error. Histories over 2^27 bytes are refused unless allowed.
@@ -298,7 +298,7 @@ static izc_error izc_read_block(izc_input* in, uint64_t remaining, uint32_t hist
     x >>= 2; if (!x || x > remaining || x > izc_largest(history)) return IZC_CORRUPT;
     b->bytes = (uint32_t)x;
     if (b->mode == IZC_RAW) b->payload = b->bytes;
-    if (b->mode == IZC_REPEAT) { IZC_TRY(izc_varint(in, &x)); if (!x || x > 1u << IZC_MAX_HISTORY) return IZC_CORRUPT; b->distance = (uint32_t)x; }
+    if (b->mode == IZC_REPEAT) { IZC_TRY(izc_varint(in, &x)); if (!x || x > 1u << history) return IZC_CORRUPT; b->distance = (uint32_t)x; }
     if (b->mode >= IZC_LZ) {
         IZC_TRY(izc_varint(in, &y)); IZC_TRY(izc_varint(in, &z)); if (y > 2 * IZC_BLOCK || z / 2 > b->bytes) return IZC_CORRUPT;
         b->payload = (uint32_t)y; b->commands = (uint32_t)(z / 2); b->layout = 2 * (b->mode == IZC_ENTROPY) + (z & 1);
@@ -1166,7 +1166,7 @@ static izc_error izc_decode_block(izc_decoder* d, const izc_block* b, const uint
     if (b->mode >= IZC_LZ) return izc_decode_lz(d, b, payload, after, room);
     uint8_t* const out = d->lz.out; d->lz.out += b->bytes;
     if (b->mode == IZC_RAW) { memcpy(out, payload, b->bytes); return IZC_OK; }
-    if (b->distance > (uint64_t)1 << d->frame.window || b->distance > (size_t)(out - d->lz.low)) return IZC_CORRUPT;
+    if (b->distance > (size_t)(out - d->lz.low)) return IZC_CORRUPT;
     size_t done = izc_min(b->distance, b->bytes); memcpy(out, out - b->distance, done);
     for (size_t k; done < b->bytes; done += k) memcpy(out + done, out, k = izc_min(done, b->bytes - done));
     return IZC_OK;
@@ -1262,16 +1262,16 @@ static izc_error izc_push(izc_decoder* d, izc_input* src, izc_step* step) {
 }
 
 static izc_error izc_decode_frame(izc_decoder* d, uint8_t* dst, size_t capacity, izc_input* in, size_t* written) {
-    izc_info* const f = &d->frame; const izc_input frame = *in; if (izc_overlap(dst, capacity, in->p, izc_left(in))) return IZC_MISUSE;
+    izc_info* const f = &d->frame; const izc_input frame = *in; izc_restart(d); if (izc_overlap(dst, capacity, in->p, izc_left(in))) return IZC_MISUSE;
     IZC_TRY(izc_read_frame(in, f)); if (f->skip && !izc_take(in, f->skip)) return IZC_TRUNCATED;
     const bool sized = f->size != IZC_UNKNOWN; if (sized && f->size > capacity) return IZC_CAPACITY;
     if (f->dictionary) {
         // Matches need the dictionary right before the output.
-        *in = frame; *written = 0; izc_restart(d);
+        *in = frame;
         for (size_t n = 0;; *written = n) {
-            izc_step step = {0, 0, NULL, false, IZC_OK}; IZC_TRY(izc_push(d, in, &step)); if (step.size > capacity - n) return IZC_CAPACITY;
-            if (step.size) memcpy(dst + n, step.output, step.size), n += step.size; else if (d->stage != IZC_DONE) return IZC_TRUNCATED;
-            if (d->stage == IZC_DONE) { *written = n; return IZC_OK; }
+            const izc_step step = izc_decoder_push(d, in->p, izc_left(in)); IZC_TRY(step.error); in->p += step.read; if (step.size > capacity - n) return IZC_CAPACITY;
+            if (step.size) memcpy(dst + n, step.output, step.size), n += step.size; else if (!step.done) return IZC_TRUNCATED;
+            if (step.done) { *written = n; return IZC_OK; }
         }
     }
     izc_start(d, dst);
@@ -2309,7 +2309,7 @@ static void izc_lower_nodes(uint32_t* p, size_t n, uint32_t by) { for (size_t i 
 static void izc_move_positions(izc_encoder* e, uint32_t by, uint32_t low) {
     izc_lower((uint32_t*)(void*)izc_aligned(e->table.data), e->slots, by, low); if (!by) return;
     if (e->nodes) izc_lower_nodes((uint32_t*)(void*)izc_aligned(e->table.data), (size_t)1 << e->hash_bits, by), izc_lower_nodes((uint32_t*)e->links.data, 2 * izc_links(e, UINT32_MAX), by);
-    if (e->far_bits) { izc_far* const f = (izc_far*)(void*)e->far_.data; for (size_t i = 0; i < (size_t)1 << e->far_bits; ++i) f[i].at = f[i].at < by || f[i].at == UINT32_MAX ? UINT32_MAX : f[i].at - by; e->known = 0; e->primed = 0; }
+    if (e->far_bits) { izc_far* const f = (izc_far*)(void*)e->far_.data; for (size_t i = 0; i < (size_t)1 << e->far_bits; ++i) f[i].at = f[i].at == UINT32_MAX ? UINT32_MAX : f[i].at >= by ? f[i].at - by : f[i].at < e->known ? 0 : UINT32_MAX; e->known = e->known > by ? e->known - by : e->known > 0; e->primed = 0; }  // What is a dictionary's keeps its slot.
     if (e->recent_size) izc_lower((uint32_t*)e->recent.data, e->recent_size / 4, by, by);
     e->source += by; e->position -= by;
 }
@@ -2509,7 +2509,7 @@ static izc_error izc_encode_frame(izc_encoder* e, uint8_t* dst, size_t capacity,
 // Content is made of segments of the samples, each the best of its stretch, by how many samples have its strings of eight bytes. What one covers
 // counts for nothing in the next. The best come last, where offsets are short.
 typedef struct { size_t at, size; uint64_t score; } izc_segment;
-static int izc_by_score(const void* a, const void* b) { const uint64_t x = ((const izc_segment*)a)->score, y = ((const izc_segment*)b)->score; return (x > y) - (x < y); }
+static int izc_by_score(const void* a, const void* b) { const izc_segment *const x = (const izc_segment*)a, *const y = (const izc_segment*)b; return x->score != y->score ? (x->score > y->score ? 1 : -1) : x->at > y->at ? 1 : -1; }  // No two are equal, as sorts differ on those.
 enum { IZC_GRAM = 8, IZC_GRAM_BITS = 20 };
 IZC_INLINE uint32_t izc_gram(const uint8_t* p) { return (uint32_t)(izc_load64(p) * IZC_P1 >> (64 - IZC_GRAM_BITS)); }
 static size_t izc_choose_content(uint8_t* dst, size_t capacity, const uint8_t* src, size_t size, const uint32_t* seen, uint32_t* left, uint16_t* inside, izc_segment* segments, size_t length) {
@@ -2547,7 +2547,7 @@ static size_t izc_make_dictionary(uint8_t* dst, size_t capacity, const uint8_t* 
         const uint8_t* p = src; for (size_t i = 0; i < count; p += sizes[i++]) for (size_t k = 0; k + IZC_GRAM <= sizes[i]; ++k) { const uint32_t g = izc_gram(p + k); if (last[g] != i + 1) { seen[g] += last[g] != 0; last[g] = (uint32_t)i + 1; } }
         for (size_t length = 32; length <= 2048; length *= 2) {
             const size_t n = izc_choose_content(text + content, content, src, size, seen, left, inside, segments, length); if (!n) continue;
-            izc_dictionary* const d = izc_dictionary_new(text + content, n); if (!d) break;
+            izc_dictionary* const d = izc_dictionary_new(text + content, n); if (!d) continue;
             const size_t bytes = izc_try_dictionary(e, d, src, sizes, count, 1 + count / 1000, out, room); izc_dictionary_free(d); if (bytes < least) least = bytes, best = n, memcpy(text, text + content, n);
         }
         izc_dictionary* const d = best ? izc_dictionary_new(text, best) : NULL;

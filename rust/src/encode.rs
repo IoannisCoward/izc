@@ -144,7 +144,7 @@ impl Encoder {
     fn collect(&mut self, src: &mut &[u8], ending: Ending) -> Result<bool, Error> {
         if !self.active || self.left.is_some_and(|n| src.len() as u64 > n) { return Err(Error::Misuse) }
         let mut history = std::mem::take(&mut self.history); let share = self.share(); let (mut have, full) = (self.last - self.position, share + AHEAD); let (some, rest) = src.split_at(src.len().min(full - have));
-        if self.last + some.len() + SLACK > history.len() {
+        if self.last + some.len() + SLACK > history.len() || self.position >> 31 != 0 {
             // Matchers compare the eight bytes before a match at once.
             let by = (self.position - self.reach as usize - 8) >> self.window_bits.max(16) << self.window_bits.max(16); history.copy_within(by..self.last, 0); self.lower(by as u32); self.position -= by; self.last -= by;
         }

@@ -55,7 +55,7 @@ fn encode(salt: u64, most: usize, dictionary: bool, threads: bool) {
     during(|| {
         let n = r.size(most); let input = s.make(&mut r, n);
         if !dictionary || r.one_in(8) { held.0 = options(&mut r); if threads { held.0.threads = 2 + r.below(3) as u32; held.0.level = held.0.level.min(10) } held.1 = known.get(r.below(known.len())); held.0.dictionary = held.1.map(|d| d.rust.clone()) } let (o, d) = &held;
-        let what = name(o, n); let frame = ce.compress(&input, o, *d); let mut mine = Vec::new(); re.compress(&input, &mut mine, o).unwrap(); equal(&frame, &mine, &what);
+        let what = name(o, n); let frame = ce.compress(&input, o, *d).unwrap(); let mut mine = Vec::new(); re.compress(&input, &mut mine, o).unwrap(); equal(&frame, &mine, &what);
         cd.set_dictionary(*d); rd.set_dictionary(o.dictionary.clone()); let mut out = vec![1; n]; assert_eq!(rd.decompress(&frame, &mut out), Ok((frame.len(), n)), "{what}"); equal(&input, &out, &what); assert_eq!(cd.decompress(&frame, &mut out), Ok((frame.len(), n)));
     });
 }
@@ -70,10 +70,10 @@ fn stream(salt: u64, most: usize, pieces: usize) {
     let (mut r, s) = (Random::new(salt), Source::new()); let known = dictionaries(&mut r, &s); let (mut ce, mut re, mut cd, mut rd) = (Encoder::new(), izc::Encoder::new(), Decoder::new(), izc::Decoder::new()); cd.allow(30); rd.allow(30);
     during(|| {
         let n = r.size(most); let input = s.make(&mut r, n); let mut o = options(&mut r); let d = if r.one_in(2) { known.get(r.below(known.len())) } else { None }; o.dictionary = d.map(|d| d.rust.clone()); if r.one_in(4) { o.threads = 2; o.level = o.level.min(10) }
-        let size = if r.one_in(2) { Some(n as u64) } else { None }; let what = format!("{} sized {}", name(&o, n), size.is_some()); ce.begin(size, &o, d); re.begin_stream(size, &o).unwrap(); let (mut frame, mut rest) = (Vec::new(), &input[..]);
+        let size = if r.one_in(2) { Some(n as u64) } else { None }; let what = format!("{} sized {}", name(&o, n), size.is_some()); ce.begin(size, &o, d).unwrap(); re.begin_stream(size, &o).unwrap(); let (mut frame, mut rest) = (Vec::new(), &input[..]);
         loop {
             let k = r.size(pieces).min(rest.len()); let ending = if k == rest.len() { Ending::End } else if r.one_in(10) { Ending::Flush } else { Ending::More }; let (mut now, later) = rest.split_at(k); rest = later;
-            loop { let (read, out, done) = ce.push(now, ending); let mine = re.push(now, ending).unwrap(); equal(&out, mine.output, &what); assert_eq!((read, done), (mine.read, mine.done), "{what}"); frame.extend(out); now = &now[read..]; if done { break } }
+            loop { let (read, out, done) = ce.push(now, ending).unwrap(); let mine = re.push(now, ending).unwrap(); equal(&out, mine.output, &what); assert_eq!((read, done), (mine.read, mine.done), "{what}"); frame.extend(out); now = &now[read..]; if done { break } }
             if ending == Ending::End { break }
         }
         // Then the decoders, at first with the frame as it is.
@@ -103,11 +103,30 @@ fn damage(r: &mut Random, q: &mut Vec<u8>) {
 fn damaged() {
     let (mut r, s) = (Random::new(9), Source::new()); let known = dictionaries(&mut r, &s); let (mut e, mut cd, mut rd) = (Encoder::new(), Decoder::new(), izc::Decoder::new());
     during(|| {
-        let n = r.size(17); let input = s.make(&mut r, n); let mut o = options(&mut r); let d = if r.one_in(5) { known.get(r.below(known.len())) } else { None }; o.dictionary = d.map(|d| d.rust.clone()); let frame = e.compress(&input, &o, d); cd.set_dictionary(d); rd.set_dictionary(o.dictionary.clone());
+        let n = r.size(17); let input = s.make(&mut r, n); let mut o = options(&mut r); let d = if r.one_in(5) { known.get(r.below(known.len())) } else { None }; o.dictionary = d.map(|d| d.rust.clone()); let frame = e.compress(&input, &o, d).unwrap(); cd.set_dictionary(d); rd.set_dictionary(o.dictionary.clone());
         for _ in 0..24 {
             // In boxes of their size, so that sanitizers see what is read or written past them.
             let mut p = frame.clone(); damage(&mut r, &mut p); let p = p.into_boxed_slice(); let room = if r.one_in(6) { r.below(2 * n + 2) } else { n }; let (mut x, mut y) = (vec![0; room].into_boxed_slice(), vec![0; room].into_boxed_slice());
-            match (cd.decompress(&p, &mut x), rd.decompress(&p, &mut y)) { (Ok(a), Ok(b)) => { assert_eq!(a, b); equal(&x[..a.1], &y[..a.1], &name(&o, n)) } (a, b) => assert!(a.is_err() && b.is_err(), "{}: {a:?} {b:?}", name(&o, n)) }
+            match (cd.decompress(&p, &mut x), rd.decompress(&p, &mut y)) { (Ok(a), Ok(b)) => { assert_eq!(a, b); equal(&x[..a.1], &y[..a.1], &name(&o, n)) } (a, b) => assert!(same(a.as_ref().err(), b.as_ref().err()), "{}: {a:?} {b:?}", name(&o, n)) }
+            let (a, b) = (compare::inspect(&p), izc::inspect(&p)); assert!(a.as_ref().ok() == b.as_ref().ok() && same(a.as_ref().err(), b.as_ref().err()), "{a:?} {b:?}");
+        }
+    });
+}
+// Calls in any order, with any arguments: whole frames in the middle of a stream, pieces after its end, no reset after an error.
+#[test]
+fn misused() {
+    let (mut r, s) = (Random::new(13), Source::new()); let known = dictionaries(&mut r, &s); let (mut ce, mut re, mut cd, mut rd) = (Encoder::new(), izc::Encoder::new(), Decoder::new(), izc::Decoder::new()); let (mut frame, mut at) = (Vec::new(), 0);
+    during(|| {
+        let n = r.size(18); let input = s.make(&mut r, n); let (mut o, d) = (options(&mut r), known.get(r.below(2 * known.len()))); o.dictionary = d.map(|d| d.rust.clone());
+        match r.below(20) { 0 => o.level = r.below(40) as i32 - 20, 1 => o.window = r.below(40) as u32, 2 => o.block = r.size(22) as u32, _ => {} } if o.window > 26 { o.window += 4 }  // Those in between take too much memory.
+        let what = name(&o, n); let size = match r.below(6) { 0 => None, 1 => Some(r.size(63) as u64), 2 => Some(1 << 63), _ => Some(n as u64) };
+        match r.below(9) {
+            0 => { let a = ce.begin(size, &o, d); assert!(same(a.as_ref().err(), re.begin_stream(size, &o).as_ref().err()), "{what}: {a:?}"); frame.clear(); at = 0 }
+            1 => { let mut mine = Vec::new(); let (a, b) = (ce.compress(&input, &o, d), re.compress(&input, &mut mine, &o)); assert!(same(a.as_ref().err(), b.as_ref().err()), "{what}: {a:?} {b:?}"); if let Ok(a) = a { equal(&a, &mine, &what); if r.one_in(2) { (frame, at) = (a, 0) } } }
+            2..5 => { let ending = [Ending::More, Ending::More, Ending::Flush, Ending::End][r.below(4)]; let (a, b) = (ce.push(&input, ending), re.push(&input, ending)); assert!(same(a.as_ref().err(), b.as_ref().err()), "{what}: {:?} {:?}", a.err(), b.err()); if let (Ok(a), Ok(b)) = (a, b) { equal(&a.1, b.output, &what); assert_eq!((a.0, a.2), (b.read, b.done)); frame.extend(a.1) } }
+            5 => { if r.one_in(2) { cd.reset(); rd.reset(); at = 0 } if r.one_in(3) { cd.set_dictionary(d); rd.set_dictionary(o.dictionary.clone()) } if r.one_in(9) { let w = 10 + r.below(22) as u32; cd.allow(w); rd.allow(w) } }
+            6 => { let (mut x, mut y) = (vec![0; n], vec![0; n]); let (a, b) = (cd.decompress(&frame, &mut x), rd.decompress(&frame, &mut y)); assert!(same(a.as_ref().err(), b.as_ref().err()), "{a:?} {b:?}"); if let (Ok(a), Ok(b)) = (a, b) { assert_eq!(a, b); equal(&x[..a.1], &y[..a.1], &what) } }
+            _ => { let rest = &frame[at.min(frame.len())..]; let rest = &rest[..r.size(18).min(rest.len())]; let (a, b) = (cd.push(rest), rd.push(rest)); assert!(same(a.as_ref().err(), b.as_ref().err()), "{:?} {:?}", a.err(), b.err()); if let (Ok(a), Ok(b)) = (a, b) { equal(&a.1, b.output, &what); assert_eq!((a.0, a.2), (b.read, b.done)); at += a.0 } }
         }
     });
 }
@@ -117,10 +136,30 @@ fn huge() {
     let (mut r, s) = (Random::new(10), Source::new()); let n = (1 << 31) + (9 << 20) + 65; let mut input = s.make(&mut r, 3 << 20); input.resize(n, 7); let more = s.make(&mut r, 12 << 20); input[n - more.len()..].copy_from_slice(&more);
     let (mut ce, mut re, mut rd) = (Encoder::new(), izc::Encoder::new(), izc::Decoder::new());
     for (level, entropy, window, threads) in [(0, Entropy::None, 0, 1), (3, Entropy::None, 0, 4), (6, Entropy::Full, 0, 4), (4, Entropy::None, 28, 1), (7, Entropy::None, 30, 3), (10, Entropy::None, 0, 1), (11, Entropy::None, 0, 1)] {
-        let o = Options { level, entropy, window, threads, ..Options::default() }; let what = name(&o, n); let frame = ce.compress(&input, &o, None); let mut mine = Vec::new(); re.compress(&input, &mut mine, &o).unwrap(); equal(&frame, &mine, &what);
+        let o = Options { level, entropy, window, threads, ..Options::default() }; let what = name(&o, n); let frame = ce.compress(&input, &o, None).unwrap(); let mut mine = Vec::new(); re.compress(&input, &mut mine, &o).unwrap(); equal(&frame, &mine, &what);
         let mut out = vec![0; n]; assert_eq!(rd.decompress(&frame, &mut out), Ok((frame.len(), n))); assert!(input == out, "{what}"); println!("{what}: {}", frame.len());
     }
 }
+// Streams past 2 GiB, whose history moves all the while. What comes in the end has copies from far back. The last two take 5 GB each, without decoders.
+fn huge_stream(level: i32, window: u32, dictionary: bool) {
+    let (mut r, s) = (Random::new(12), Source::new()); let known = Known::new(&s.make(&mut r, 5 << 20)); let d = dictionary.then_some(&known); let noise: Vec<u8> = (0..12 << 20).map(|_| r.below(256) as u8).collect(); let mut end = noise.clone();
+    for _ in 0..20_000 { let (at, l) = (r.below(noise.len() - 2000), 150 + r.below(900)); end.extend_from_slice(&noise[at..at + l]); end.resize(end.len() + r.below(40), 0) }
+    let o = Options { level, window, checksum: true, dictionary: d.map(|d| d.rust.clone()), ..Options::default() }; let (mut ce, mut re, mut cd, mut rd) = (Encoder::new(), izc::Encoder::new(), Decoder::new(), izc::Decoder::new());
+    cd.allow(30); rd.allow(30); cd.set_dictionary(d); rd.set_dictionary(o.dictionary.clone()); ce.begin(None, &o, d).unwrap(); re.begin_stream(None, &o).unwrap(); let same = vec![7; 64 << 20];
+    for i in 0..36 {
+        let (input, ending) = if i < 33 { (&same, Ending::More) } else { (&end, if i < 35 { Ending::Flush } else { Ending::End }) }; let (mut now, mut out, what, decode) = (&input[..], Vec::new(), format!("{} part {i}", name(&o, 0)), window < 30);
+        loop {
+            let (read, part, done) = ce.push(now, ending).unwrap(); let mine = re.push(now, ending).unwrap(); equal(&part, mine.output, &what); assert_eq!((read, done), (mine.read, mine.done), "{what}"); now = &now[read..]; let mut rest = if decode { &part[..] } else { &[] };
+            while !rest.is_empty() { let (a, b) = (cd.push(rest).unwrap(), rd.push(rest).unwrap()); equal(&a.1, b.output, &what); assert_eq!((a.0, a.2), (b.read, b.done), "{what}"); if i > 33 { out.extend_from_slice(b.output) } rest = &rest[a.0..] }
+            if done { break }
+        }
+        assert!(i < 34 || !decode || out == *input, "{what}");
+    }
+}
+#[test] fn huge_stream_far() { huge_stream(-3, 26, true) }
+#[test] fn huge_stream_near() { huge_stream(0, 0, true) }
+#[test] #[ignore] fn huge_stream_furthest() { huge_stream(-3, 30, false) }
+#[test] #[ignore] fn huge_stream_furthest_rows() { huge_stream(5, 30, true) }
 // What no file is made of, where some loop may take far longer than usual: MB/s of C, and how much faster Rust is. To be read, as no limit tells
 // a slow machine from a slow loop.
 #[test] #[ignore]
@@ -135,7 +174,7 @@ fn speed() {
         for (kind, input) in &all {
             print!("{kind:<14}"); for level in levels {
                 let o = Options { level, entropy, ..Options::default() }; let (mut c, mut rust) = (f64::MAX, f64::MAX); let (mut frame, mut mine) = (Vec::new(), Vec::new()); let start = Instant::now();
-                while start.elapsed().as_millis() < 60 { let t = Instant::now(); frame = ce.compress(input, &o, None); c = c.min(t.elapsed().as_secs_f64()); mine = Vec::new(); let t = Instant::now(); re.compress(input, &mut mine, &o).unwrap(); rust = rust.min(t.elapsed().as_secs_f64()) }
+                while start.elapsed().as_millis() < 60 { let t = Instant::now(); frame = ce.compress(input, &o, None).unwrap(); c = c.min(t.elapsed().as_secs_f64()); mine = Vec::new(); let t = Instant::now(); re.compress(input, &mut mine, &o).unwrap(); rust = rust.min(t.elapsed().as_secs_f64()) }
                 equal(&frame, &mine, kind); print!("{:>7.0}{:>+5.0}%", n as f64 / c / 1e6, 100. * (c / rust - 1.))
             }
             println!()

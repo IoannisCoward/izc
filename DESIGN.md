@@ -162,7 +162,7 @@ Decoding is bound by memory: 0.4–0.5 demand fills from L3 per command. If ever
 
 ## Rust
 
-`rust/` is the whole library again, with the same output, byte for byte: dictionaries, training, streams, threads, far copies, and inputs of any size. It has the same kernels for x86-64 and NEON. `rust/compare` runs both on random inputs and settings, and on damaged frames.
+`rust/` is the whole library again, with the same output, byte for byte: dictionaries, training, streams, threads, far copies, and inputs of any size. It has the same kernels for x86-64 and NEON. `rust/compare` runs both on random inputs and settings, on damaged frames, on streams past 2 GiB, and with calls in any order and arguments of any kind: output and errors have to be the same.
 
 Unsafe code has to pay for itself, be easy to follow, and be proven if it goes through pointers. Without the feature `fast`, the compiler forbids it altogether. With it, there are seven places:
 

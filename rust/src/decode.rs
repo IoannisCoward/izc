@@ -118,13 +118,13 @@ impl Decoder {
     /// Starts a new frame, and is due after an error.
     pub fn reset(&mut self) { self.stage = Stage::Frame; self.pieces.clear() }
 
-    /// Decodes the frame that `src` starts with, and returns how much it read and wrote.
+    /// Decodes the frame that `src` starts with, and returns how much it read and wrote. Abandons a stream.
     pub fn decompress(&mut self, src: &[u8], dst: &mut [u8]) -> Result<(usize, usize), Error> {
-        let mut from = Input(src); let f = from.frame()?; if f.window == 0 { from.take(f.skip as usize)?; return Ok((src.len() - from.0.len(), 0)) }
+        self.reset(); let mut from = Input(src); let f = from.frame()?; if f.window == 0 { from.take(f.skip as usize)?; return Ok((src.len() - from.0.len(), 0)) }
         if f.size.is_some_and(|n| n > dst.len() as u64) { return Err(Error::Capacity) }
         if f.dictionary != 0 {
             // Matches need the dictionary right before the output.
-            self.reset(); let (mut read, mut out) = (0, 0);
+            let (mut read, mut out) = (0, 0);
             loop {
                 let step = self.push(&src[read..])?; read += step.read; let n = step.output.len(); dst.get_mut(out..out + n).ok_or(Error::Capacity)?.copy_from_slice(step.output); out += n;
                 if step.done { return Ok((read, out)) } if n == 0 { return Err(Error::Truncated) }

@@ -74,7 +74,7 @@ impl<'a> Input<'a> {
         Err(Error::Corrupt)
     }
     pub fn frame(&mut self) -> Result<Info, Error> {
-        let magic = self.word()?; if magic & !15 == 0x184d2a50 { return Ok(Info { skip: self.word()?, ..Info::default() }) }
+        let magic = self.word()?; if magic & !15 == 0x184d2a50 { return Ok(Info { size: Some(0), skip: self.word()?, ..Info::default() }) }
         if magic & CODES != 0x435a49 || magic >> 24 == 0 { return Err(Error::Corrupt) }
         if magic >> 24 > 1 { return Err(Error::Newer) }
         let h = self.byte()?; let window = u32::from(h & 31) + 10; if window > 31 { return Err(Error::Newer) }
