@@ -1,13 +1,11 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="logo/iz-dark.svg">
-    <img alt="IZC" src="logo/iz-light.svg" width="200">
+    <source media="(prefers-color-scheme: dark)" srcset="logo/izc-dark.svg">
+    <img alt="IZC" src="logo/izc-light.svg" width="320">
   </picture>
 </p>
 
 <h3 align="center">Compression as it was meant to be</h3>
-
-**IZC (IZ compression) is a codec built to be your default.**
 
 - **Speed.** Decompression up to 20 GB/s, 2× LZ4 and 3× Zstd on comparable modes, and faster to compress than either. Whether the priority is ratio, compression speed or decompression speed, it Pareto-dominates both across all tradeoffs.
 - **Safety.** Extensively tested, fuzzed and sanitized in C. The Rust implementation uses exactly the same algorithm, is just as fast, and is [proven](DESIGN.md#rust) memory-safe: by Rust itself, and by proofs in Kani and Z3 for the little `unsafe` that this speed takes.
