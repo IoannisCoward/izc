@@ -159,18 +159,19 @@ Decoding is bound by memory: 0.4–0.5 demand fills from L3 per command. If ever
 
 `rust/` is the whole library again, with the same output, byte for byte: dictionaries, training, streams, threads, far copies, and inputs of any size. It has the same kernels for x86-64 and NEON. `rust/compare` runs both on random inputs and settings, and on damaged frames.
 
-Unsafe code has to pay for itself, be easy to follow, and in the decoder be proven. Without the feature `fast`, the compiler forbids it altogether. With it, there are six places:
+Unsafe code has to pay for itself, be easy to follow, and be proven if it goes through pointers. Without the feature `fast`, the compiler forbids it altogether. With it, there are seven places:
 
 | Unsafe | Why it is sound | Without it |
 |---|---|---|
 | the loop that copies literals and matches, one for all tiers | proven by Kani | raw decoding −20 to −24% |
 | Huffman decoding in assembly | proven by Z3, of the machine code | entropy decoding −16 to −23% |
+| positions, tables, streams and trees of the encoder, without checks | proven by Kani | levels −3 to 4 −8 to −16%, 5 to 9 −2 to −5%, 11 −11% |
 | calls of functions compiled for a tier of processors | one macro, which asked for the same features | no vectors |
 | casts between vectors and arrays | plain bits of one size, checked when compiled | no vectors |
 | prefetches | they may take any address | levels 5–9 −6 to −8% |
 | comparing 16 or 32 bytes with SSE2 or NEON, in the encoder | every x86-64 has the one, and code for ARM is compiled for the other | levels 0–4 −10 to −23% |
 
-The first two are all that a hostile frame could reach through pointers.
+The first two are all that a hostile frame could reach through pointers, and the third is all that hostile input to the encoder could. The other four touch no memory.
 
 - **The loop** does the work of the one in C, step by step. On ARM the one difference is that it keeps offsets of the sixteen groups ahead, not addresses: what it prefetches is a guess that nothing relies on. A block's lengths and literals are added up once, a walk back from its end finds the first groups that surely have 32 bytes of output behind them, and for these the loop checks nothing but offsets. That is only sound if the sums are, over blocks of any length, so this is what `proofs.rs` proves, with Kani:
   - The loops that add up are right, by induction. So is the walk back.
@@ -179,13 +180,13 @@ The first two are all that a hostile frame could reach through pointers.
   - The vector code that finds offsets does what the plain one does. Instructions that Kani lacks, and all of NEON, as it runs on x86-64, have models, which a test holds against the processor.
   - The safe code around the loop does not panic either.
 
-  `cargo kani -j 5` runs all 146 proofs in 35 minutes, with up to 6 GB each. The induction over groups is spelled out by hand in `walk_`, `read_` and `careful_`, as Kani's own loop contracts ran out of time there. Streams and output are taken to be under 2^40 bytes.
+  `cargo kani -j 4` runs all 175 proofs, the encoder's included, in 49 minutes, with up to 6 GB each. The induction over groups is spelled out by hand in `walk_`, `read_` and `careful_`, as Kani's own loop contracts ran out of time there. Streams and output are taken to be under 2^40 bytes.
 - **The assembly.** `proofs/twelve.py` runs the compiled instructions on symbols, once into the loop and once around it from any state that its invariant allows: each access is in the input, the output, the table or the frame, and registers and stack are given back. It knows x86-64 and ARM, and takes a quarter of a minute for each.
-- Bugs planted in either are found. Neither proof covers compilers, processors, or panics in the safe code that reads headers and tables, where a panic is the worst that can happen. For that there is `fuzz/`, which also holds streams against whole frames, and for aliasing `cargo +nightly miri test`, which knows neither the assembly nor AVX-512, and was not run for ARM.
+- **The encoder** keeps what it relies on in types that only `known.rs` and its parts can make: a position with enough input behind it, a table that holds nothing else, a block's streams with room for every command that may come, a walk through a tree. A constructor checks, in a loop if it has to, and no operation checks again. Each is free of loops, or has few turns, and is proven to stay in bounds from any state its type allows, and to leave one, so the matchers around them can loop as they like in safe code. A position belongs to one input and a slot to one table, by a lifetime that no other has: mixing them does not compile. Tests without optimization check every access again. A new kind of unchecked access goes there, with its proof.
+- Bugs planted in any of the three are found. No proof covers compilers, processors, or panics in the safe code that reads headers and tables, where a panic is the worst that can happen. For that there is `fuzz/`, which also holds streams against whole frames, and for aliasing `cargo +nightly miri test`, which knows neither the assembly nor AVX-512, and was not run for ARM.
 - A claimed size is not believed: `decompress` refuses more than 2^20 bytes for each of the frame's own before it takes memory, in C++ as well.
-- The rest is safe code: all that is the encoder's own, and whatever reads headers, tables or lengths.
-- Files decode as fast as in C, to 4% faster, when built for the processor; default builds are up to 7% slower, most at level 0. Entropy-coded frames of a few KB are as fast, or up to 6% slower in default builds, raw ones up to 8% faster. The encoder is up to 18% slower, most at the fast levels. On Graviton3 to 5 files decode 0–4% slower than in C, or between 3% slower and 5% faster when built for the processor, frames of 1 KB up to 10% slower, and the encoder is 9–17% slower, though 15% faster at levels 11 and 12 on Graviton3.
-- Trusting what the fastest levels' table of positions holds, with a type of its own that lets nothing else in, makes levels −3 to 4 2–5% faster. That is not worth the first unsafe code in the encoder. Trusting the rows of levels 5–9: 1–2%.
+- The rest is safe code: which match to take, prices, code tables, and whatever reads headers, tables or lengths.
+- Files decode as fast as in C, to 4% faster, when built for the processor; default builds are up to 7% slower, most at level 0. Entropy-coded frames of a few KB are as fast, or up to 6% slower in default builds, raw ones up to 8% faster. The encoder is 5% slower on average than Clang's of the C code: 6–10% at most levels up to 2, 2–6% at most above, level 9 or 10 up to 9% faster. Without any checks at all the fast levels stay 4–7% behind, so the rest is how compilers arrange the same work. GCC's is up to 11% slower than Rust's at levels 1 to 4, and as much faster at 5 and 7. On Graviton3 to 5 files decode 0–4% slower than in C, or between 3% slower and 5% faster when built for the processor, frames of 1 KB up to 10% slower, and the encoder was 9–17% slower, though 15% faster at levels 11 and 12 on Graviton3, when it still checked everything.
 
 ## Open
 

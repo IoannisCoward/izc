@@ -1,4 +1,4 @@
-//! Vectors, and what a processor has of them. Everything unsafe is here, but for the decoders' two inner loops.
+//! Vectors, and what a processor has of them. Everything unsafe is here, in the decoder's two inner loops, and in what the encoder knows.
 #![cfg_attr(feature = "fast", allow(unsafe_code))]
 
 /// 1 with SSE4.1, 2 with AVX2, 3 with AVX-512, 4 with NEON.
@@ -20,15 +20,15 @@ macro_rules! tiers {
         $v fn $name $(<$($g)*>)? ($($a: $t),*) $(-> $r)? {
             #[cfg(all(target_arch = "x86_64", feature = "fast"))]
             {
-                #[allow(unused_variables)] #[target_feature(enable = "sse4.1,popcnt")] fn v2 $(<$($g)*>)? ($($a: $t),*) $(-> $r)? { $one }
-                #[target_feature(enable = "popcnt,avx2,bmi1,bmi2,lzcnt")] fn v3 $(<$($g)*>)? ($($a: $t),*) $(-> $r)? { $two }
-                #[target_feature(enable = "popcnt,avx2,bmi1,bmi2,lzcnt,avx512f,avx512vl,avx512bw,avx512dq,avx512vbmi,avx512vbmi2")] fn v4 $(<$($g)*>)? ($($a: $t),*) $(-> $r)? { $three }
+                #[allow(unused_variables)] #[target_feature(enable = "sse4.1,popcnt")] #[inline(never)] fn v2 $(<$($g)*>)? ($($a: $t),*) $(-> $r)? { $one }
+                #[target_feature(enable = "popcnt,avx2,bmi1,bmi2,lzcnt")] #[inline(never)] fn v3 $(<$($g)*>)? ($($a: $t),*) $(-> $r)? { $two }
+                #[target_feature(enable = "popcnt,avx2,bmi1,bmi2,lzcnt,avx512f,avx512vl,avx512bw,avx512dq,avx512vbmi,avx512vbmi2")] #[inline(never)] fn v4 $(<$($g)*>)? ($($a: $t),*) $(-> $r)? { $three }
                 // SAFETY: `tier` has asked the processor for these very features.
                 unsafe { match $crate::wide::tier() { 3 => return v4($($a),*), 2 => return v3($($a),*), $least => return v2($($a),*), _ => {} } }
             }
             #[cfg(all(target_arch = "aarch64", target_feature = "neon", feature = "fast"))]
             {
-                #[target_feature(enable = "neon")] fn neon $(<$($g)*>)? ($($a: $t),*) $(-> $r)? { $neon }
+                #[target_feature(enable = "neon")] #[inline(never)] fn neon $(<$($g)*>)? ($($a: $t),*) $(-> $r)? { $neon }
                 // SAFETY: all of this is compiled for processors that have it.
                 return unsafe { neon($($a),*) }
             }
@@ -50,7 +50,7 @@ mod plain {
     /// Types without padding, all of whose bits may be anything.
     pub trait Plain: Copy {}
     macro_rules! plain { ($($t:ty)*) => { $(impl Plain for $t {})* } }
-    plain!([u32; 4] [u8; 16] [u8; 32] [u8; 64] [i32; 4] [i32; 8] [i32; 16] [u32; 16] crate::find::Row);
+    plain!([u32; 4] [u8; 16] [u8; 32] [u8; 64] [i32; 4] [i32; 8] [i32; 16] [u32; 16]);
     #[cfg(target_arch = "x86_64")] plain!(__m128i [__m128i; 2] __m256i __m512i);
     #[cfg(target_arch = "aarch64")] plain!(int32x4_t uint8x16_t [uint8x16_t; 2] [uint8x16_t; 4] uint32x4_t uint64x2_t [u64; 2]);
     #[inline(always)]

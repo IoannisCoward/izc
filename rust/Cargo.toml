@@ -9,7 +9,7 @@ repository = "https://github.com/IoannisCoward/izc"
 
 [features]
 default = ["fast"]
-# Vector instructions, one loop with pointers and one in assembly. Without it, there is no unsafe code.
+# Vector instructions, the decoder's two inner loops, and no checks of what the encoder knows to be in bounds. Without it, there is no unsafe code.
 fast = []
 
 [profile.release]

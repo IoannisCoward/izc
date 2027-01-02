@@ -10,6 +10,7 @@ mod find;
 mod hash;
 mod huffman;
 mod kernel;
+mod known;
 mod optimal;
 mod pack;
 mod tables;

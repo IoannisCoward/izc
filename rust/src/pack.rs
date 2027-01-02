@@ -105,7 +105,8 @@ impl Writer {
 tiers!(fn write(code: &[u32; 256], src: &[u8], state: (u64, u32), data: &mut [u8], at: usize) -> (u64, u32, usize) {
     let ((mut bits, mut held), mut to) = (state, at);
     let mut put = |some: &[u8]| {
-        for x in some.iter().step_by(LANES) { let c = code[*x as usize]; bits |= u64::from(c >> 8) << held; held += c & 255 }
+        // Shifts ignore what a code adds above its length.
+        for x in some.iter().step_by(LANES) { let c = code[*x as usize]; bits |= u64::from(c >> 8).wrapping_shl(held); held = held.wrapping_add(c) } held &= 255;
         *piece_mut(data, to).unwrap() = bits.to_le_bytes(); to += (held >> 3) as usize; bits >>= held & !7; held &= 7;
     };
     let (groups, rest) = src.as_chunks::<{ 5 * LANES }>(); for x in groups { put(x) } for x in rest.chunks(LANES) { put(&x[..1]) }

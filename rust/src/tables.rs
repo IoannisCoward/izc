@@ -1,5 +1,5 @@
 //! Keeping the matchers' tables: made for a frame, primed with a dictionary, moved along with a stream; and long matches from far back.
-use crate::{dictionary::Dictionary, encode::{Encoder, PRESETS, Source, width}, find::{Row, Tables, find_row, prefix}, hash::P1, load32, load64, optimal::{NO_NODE, SEGMENT, collect_trees}, wide::{prefetch, tiers}};
+use crate::{dictionary::Dictionary, encode::{Encoder, PRESETS, Source, width}, find::Tables, hash::P1, known::{prefix, rows::{Row, Rows}, trees::NO_NODE}, load32, load64, optimal::{SEGMENT, collect_trees}, wide::{prefetch, tiers}};
 
 pub(crate) const NEAREST_COPY: u32 = 22;
 const SAMPLED: usize = 4096;
@@ -16,7 +16,7 @@ impl Encoder {
         let n = n.min(1 << 31); let (preset, wide, l) = (&PRESETS[(self.level + 3) as usize], width(n | 512), self.level); let rows = l > 4 && self.nodes == 0; self.hash_bits = preset.hash.min(if rows { wide - 2 } else { wide }); let (slots, t) = (1 << self.hash_bits, &mut self.tables);
         t.rows.resize(if rows { slots } else { 0 }, Row::default()); t.slots.resize(if rows { 0 } else if l > 4 { slots } else { preset.ways * slots }, 0); t.far.resize(if self.far_bits > 0 { 1 << self.far_bits } else { 0 }, NOWHERE);
         t.recent_bits = if l < 10 { 15 } else { wide.min(17) }; let recent = if l >= 10 { self.entropy } else { l >= if self.small { 5 } else { 7 } }; t.recent.resize(if recent { 1 << t.recent_bits } else { 0 }, 0);
-        t.links.resize(if self.nodes > 0 { 2 * (n as usize).min(1 << self.window_bits.max(16)) } else { 0 }, 0);
+        t.links.resize(if self.nodes > 0 { 2 * (n as usize).next_power_of_two().min(1 << self.window_bits.max(16)) } else { 0 }, 0);
     }
     pub(crate) fn forget(&mut self) { let t = &mut self.tables; t.rows.fill(Row::default()); t.slots.fill(if self.nodes > 0 { NO_NODE } else { 0 }); t.recent.fill(0); t.far.fill(NOWHERE) }
 
@@ -28,7 +28,7 @@ impl Encoder {
             let key = load64(src, p); let short = key as u32;
             if preset.prefix > 0 {
                 let h = ways * ((key << (64 - 8 * preset.prefix)).wrapping_mul(P1) >> (64 - bits)) as usize; let slot = &mut t.slots[h..h + ways]; if restore { slot.copy_from_slice(&kept.slots[h..h + ways]) } else { slot.copy_within(..ways - 1, 1); slot[0] = p as u32 }
-            } else if self.nodes == 0 { let at = find_row(bits, key, p % ways); if restore { t.rows[at.row] = kept.rows[at.row] } else { t.rows[at.row].store(at, p + moved, 32) } }
+            } else if self.nodes == 0 { let mut rows = Rows::new(&mut t.rows); let side = p % ways != 0; if restore { let i = rows.index(key, side); t.rows[i] = kept.rows[i] } else { let (row, at) = rows.row(key, side); row.store(at, p + moved, 32) } }
             else if restore { let h = (short.wrapping_mul(2654435761) >> (32 - bits)) as usize; t.slots[h] = kept.slots[h] }
             if !t.recent.is_empty() { let h = (if self.level < 10 { short } else { short & 0xffffff }.wrapping_mul(2654435761) >> (32 - t.recent_bits)) as usize; t.recent[h] = if restore { kept.recent[h] } else { p as u32 } }
         }

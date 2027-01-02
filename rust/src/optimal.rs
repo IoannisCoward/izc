@@ -1,12 +1,9 @@
 //! Optimal parsing: every position's matches, what coding them costs, and the cheapest path through a segment.
-use crate::{bias, encode::{Encoder, FAR, FRESH, MATCH, REP0, STALE, Source, log2, nearer}, find::{AHEAD, extension, Look, Row, find_row, in_reach, prefix}, huffman::BITS, least, load32, pack::{Tree, cost}, wide::{piece, prefetch, prefix32}, NEAR, REP1};
+use crate::{bias, encode::{Encoder, FRESH, STALE, Source, log2}, find::{AHEAD, in_reach}, huffman::BITS, known::{extension, rows::{Look, Row, Rows}, sink::{FAR, MATCH, REP0, nearer}, trees::{Forest, Found, LONGEST, NO_WALKS, WALKS}, view}, least, load32, pack::{Tree, cost}, wide::prefetch, NEAR, REP1};
 use std::hint::select_unpredictable;
 
 pub(crate) const SEGMENT: usize = 1 << 16;
-const LONGEST: u32 = 255;
 const ROOM: usize = SEGMENT + 64;
-#[derive(Clone, Copy, Default)]
-struct Found { length: u32, offset: u32 }
 // Triple: distance of a nearer three-byte match.
 #[derive(Clone, Copy, Default)]
 struct List { begin: u32, end: u32, triple: u32 }
@@ -51,9 +48,9 @@ impl Prices {
 }
 impl Counts {
     // Counts what the path codes; older segments fade.
-    fn observe(&mut self, e: &Encoder, p: &Parse, src: &[u8], from: usize, anchor: usize, again: bool) {
+    fn observe(&mut self, e: &Encoder, repeat: [u32; 2], p: &Parse, src: &[u8], from: usize, anchor: usize, again: bool) {
         if !again { for all in [&mut self.kinds[..], self.tokens.as_flattened_mut(), self.literals.as_flattened_mut(), self.planes.as_flattened_mut()] { for x in all { *x /= 2 } } }
-        let ([mut r0, mut r1], mut last) = (e.at.repeat, anchor);
+        let ([mut r0, mut r1], mut last) = (repeat, anchor);
         for &node in p.path.iter().rev() {
             let step = p.step[node as usize]; let (length, offset) = (step >> 24, step & 0xffffff); let start = from + node as usize - length as usize; let back = r0.max(16) as usize;
             for p in last..start { self.literals[0][src[p] as usize] += 1; self.literals[1][src[p].wrapping_sub(if p >= back { src[p - back] } else { 0 }) as usize] += 1 }
@@ -66,76 +63,43 @@ impl Counts {
     }
 }
 
-// Binary trees of suffixes, one per four-byte hash, newest at the root. A node's second child leads to greater suffixes. Concurrent walks span
-// fewer positions than DRIFT, so none reads a node another is rewriting.
-const DRIFT: u32 = 4096;
-pub(crate) const NO_NODE: u32 = u32::MAX;
-const BUSY: u32 = u32::MAX - 1;
-#[derive(Clone, Copy)]
-struct Walk { cursor: [usize; 2], known: [u32; 2], pos: u32, span: u32, hash: usize, node: u32, left: u32, limit: u32, best: u32, count: usize, found: [Found; 40] }
-// Searches and inserts every position in [from, to), listing each one's successively longer matches, nearest first. Positions with different
-// hashes walk disjoint trees, so many walks proceed together in any order and hide each other's cache misses; one whose tree is busy waits.
-// Positions that a longest match covers are not searched, but for the last eight.
+// Searches and inserts every position in [from, to), listing each one's successively longer matches, nearest first. Positions that a longest match
+// covers are not searched, but for the last eight.
 #[inline(never)]
 pub(crate) fn collect_trees(e: &mut Encoder, p: &mut Parse, src: &[u8], from: usize, to: usize, n: usize, skip: &mut usize) {
-    let (heads, links) = (&mut e.tables.slots[..], &mut e.tables.links[..]); let mask = (1u32 << e.window_bits.max(16)) - 1; let (reach, least, bits, end) = (e.window.min(mask - DRIFT), least(e.small), e.hash_bits, to.min(n - 3)); let hash = |p: usize| (load32(src, p).wrapping_mul(2654435761) >> (32 - bits)) as usize;
-    let mut walk = [Walk { cursor: [0; 2], known: [0; 2], pos: 0, span: 0, hash: 0, node: 0, left: 0, limit: 0, best: 0, count: 0, found: [Found::default(); 40] }; 8]; let (mut active, mut total, mut skipper, mut next) = (0, 0, 0, from);
-    let child = |node: u32| 2 * (node & mask) as usize;
-    macro_rules! visit { ($node:expr) => { { let node = $node; prefetch(src, node as usize); prefetch(links, child(node)) } } }
-    macro_rules! launch { ($i:expr) => { 'launch: {
-        next = next.max(skip.saturating_sub(8).min(end)); if next >= end { break 'launch false }
-        let h = hash(next); let node = heads[h]; if node == BUSY { break 'launch false } let (w, pos, c) = (&mut walk[$i], next as u32, child(next as u32));
-        heads[h] = BUSY; w.cursor = [c + 1, c]; w.known = [0; 2]; w.count = 0; w.pos = pos; w.span = pos.min(reach); w.hash = h; w.node = node; w.best = 3; w.left = e.nodes; w.limit = ((n - next) as u32).min(LONGEST);
-        visit!(node); next += 1; if next + 12 < end { prefetch(heads, hash(next + 12)) } true
-    } } }
+    let mut walks = NO_WALKS; let mut t = Forest::new(src, &mut walks, &mut e.tables.slots, &mut e.tables.links, e.window, least(e.small), e.nodes, (from, to, n)); let (mut active, mut total, mut skipper) = (0, 0, 0);
     loop {
-        while active < 8 && launch!(active) { active += 1 } if active == 0 { return }
+        while active < WALKS && t.launch(active, skip.saturating_sub(8) as u32) { active += 1 } if active == 0 { return }
         let mut i = 0;
         while i < active {
-            let w = &mut walk[i]; let (here, node, offset, limit) = (w.pos as usize, w.node, w.pos.wrapping_sub(w.node), w.limit as usize);
-            let some = w.left != 0; w.left = w.left.wrapping_sub(1);
-            if some & (offset.wrapping_sub(1) < w.span) {
-                let there = node as usize; let known = w.known[0].min(w.known[1]) as usize; let length = known as u32 + extension(src, here + known, there + known, limit - known);
-                let better = (length > w.best) & (offset >= least); w.found[w.count] = Found { length, offset }; w.count += usize::from(better); w.best = select_unpredictable(better, length, w.best);
-                if length < w.limit {
-                    // Indexing by the comparison keeps its outcome, a coin toss, out of the branch predictor.
-                    let greater = usize::from(src[there + length as usize] < src[here + length as usize]); let c = child(node) + greater; links[w.cursor[greater & 1]] = node; w.cursor[greater & 1] = c; w.known[greater & 1] = length; w.node = links[c]; visit!(w.node); i += 1; continue;
-                }
-                // Equal up to the limit: keep the older node below this one, and look past it only for a legal distance.
-                // Near the end of the input so far, though, their order is not known yet: there the older ones go.
-                links[w.cursor[0]] = if w.limit < LONGEST { NO_NODE } else { node }; links[w.cursor[1]] = NO_NODE; let mut q = node;
-                while w.best < w.limit && w.left > 0 {
-                    q = links[child(q) + 1]; if q >= w.pos || w.pos - q > reach || prefix(src, here, q as usize, limit) != w.limit { break }
-                    if w.pos - q >= least { w.best = w.limit; w.found[w.count] = Found { length: w.limit, offset: w.pos - q }; w.count += 1 } w.left -= 1;
-                }
-            } else { links[w.cursor[0]] = NO_NODE; links[w.cursor[1]] = NO_NODE }
-            heads[w.hash] = w.pos; for k in (0..w.count).step_by(4) { *p.matches[total + k..].first_chunk_mut::<4>().unwrap() = *w.found[k..].first_chunk().unwrap() } let list = &mut p.lists[here - from]; list.begin = total as u32; total += w.count; list.end = total as u32;
+            if t.step(i) { i += 1; continue }
+            let (here, found, count) = t.found(i); for k in (0..count).step_by(4) { *p.matches[total + k..].first_chunk_mut::<4>().unwrap() = *found[k..].first_chunk().unwrap() } let list = &mut p.lists[here - from]; list.begin = total as u32; total += count; list.end = total as u32;
             // The parser takes the earliest long match, so only that one may suppress searches. Walks can finish out of order.
-            if w.count > 0 && w.found[w.count - 1].length == LONGEST && (here >= *skip || here < skipper) { skipper = here; *skip = here + LONGEST as usize }
-            if launch!(i) { i += 1 } else { active -= 1; if active != i { walk[i] = walk[active] } }
+            if count > 0 && found[count - 1].length == LONGEST && (here >= *skip || here < skipper) { skipper = here; *skip = here + LONGEST as usize }
+            if t.launch(i, skip.saturating_sub(8) as u32) { i += 1 } else { active -= 1; if active != i { t.replace(i, active) } }
         }
     }
 }
 // Lists the nearest and the longest match in the rows. Probes a batch, whose candidates arrive in the cache meanwhile, then compares.
 #[inline(always)]
-fn collect_rows_with(e: &mut Encoder, p: &mut Parse, src: &[u8], from: usize, to: usize, n: usize, skip: &mut usize, look: impl Look) {
-    let (rows, bits, window, least) = (&mut e.tables.rows[..], e.hash_bits, e.window, least(e.small)); let moved = e.moved as usize; let (mut total, mut at) = (0, from.max(least as usize)); let place = |q: usize| find_row(bits, u64::from_le_bytes(*piece(src, q).unwrap()), 0);
+fn collect_rows_with(e: &mut Encoder, parse: &mut Parse, src: &[u8], from: usize, to: usize, n: usize, skip: &mut usize, look: impl Look) {
+    let (mut rows, window, least) = (Rows::new(&mut e.tables.rows), e.window, least(e.small)); let moved = e.moved as usize; let (mut total, mut at) = (0, from.max(least as usize)); if n < 48 { return } view!(v: 32 = src, n - 32);
     while at < to && at + 48 <= n {
-        let end = (at + AHEAD).min(to).min(n - 32); let (mut found, mut count) = ([[0; 16]; AHEAD], [0; AHEAD]);
+        let end = (at + AHEAD).min(to).min(n - 32); let (mut found, mut count) = ([[v.last(); 16]; AHEAD], [0; AHEAD]);
         for q in at..end {
-            prefetch(rows, place((q + AHEAD).min(n - 9)).row); let (x, f) = (place(q), &mut found[q - at]); let row = &mut rows[x.row];
-            if q >= *skip { count[q - at] = look(row, x, q + moved, f); for x in f.iter_mut() { if *x > window { *x = 0 } } for &x in &f[..4] { prefetch(src, q.wrapping_sub(x as usize)); prefetch(src, (q + 31).wrapping_sub(x as usize)) } }
+            let p = v.up_to(q as u32); rows.prefetch(v.load64(v.up_to((q + AHEAD) as u32)), false); let (row, x) = rows.row(v.load64(p), false);
+            if q >= *skip { let mut offsets = [0; 16]; count[q - at] = look(row, x, q + moved, &mut offsets); let f = &mut found[q - at]; *f = v.sources(p, &offsets, window); for &x in &f[..4] { prefetch(src, x.get() as usize); prefetch(src, x.get() as usize + 31) } }
             row.store(x, q + moved, least);
         }
         for q in at..end {
             if q < *skip { continue }
-            let (f, c) = (&found[q - at], count[q - at]); let (mut nearest, mut best) = (Found::default(), Found::default()); let here = piece(src, q).unwrap();
-            for &offset in &f[..c.max(4)] {
-                let mut length = prefix32(here, piece(src, q - offset as usize).unwrap()); length = if (length >= 4) & in_reach(offset, least, window) { length } else { 0 };
-                if nearest.length == 0 { nearest = Found { length, offset } } if length > best.length { best = Found { length, offset } }
+            let (p, f, c) = (v.up_to(q as u32), &found[q - at], count[q - at]); let (mut nearest, mut best) = (Found::default(), Found::default());
+            for &way in &f[..c.max(4)] {
+                let (length, offset) = (v.prefix32(p, way), q as u32 - way.get()); let x = Found { length: select_unpredictable((length >= 4) & in_reach(offset, least, window), length, 0), offset };
+                nearest = select_unpredictable(nearest.length == 0, x, nearest); best = select_unpredictable(x.length > best.length, x, best);
             }
-            if best.length >= 32 { for &offset in &f[..c] { if in_reach(offset, least, window) { let length = prefix(src, q, q - offset as usize, (n - q).min(LONGEST as usize)); if length > best.length { best = Found { length, offset } } } } }
-            let list = &mut p.lists[q - from]; list.begin = total as u32; p.matches[total] = nearest; total += usize::from(nearest.offset != best.offset); p.matches[total] = best; total += usize::from(best.length > 0); list.end = total as u32;
+            if best.length >= 32 { for &way in &f[..c] { let offset = q as u32 - way.get(); if in_reach(offset, least, window) { let length = v.prefix(p, way, ((n - q) as u32).min(LONGEST)); if length > best.length { best = Found { length, offset } } } } }
+            let list = &mut parse.lists[q - from]; list.begin = total as u32; parse.matches[total] = nearest; total += usize::from(nearest.offset != best.offset); parse.matches[total] = best; total += usize::from(best.length > 0); list.end = total as u32;
             if best.length == LONGEST { *skip = q + LONGEST as usize }
         }
         at = end;
@@ -195,8 +159,8 @@ macro_rules! solver { ($(#[$attribute:meta])* $name:ident, $v:ident) => {
     // The repeats and the literal run a path leaves behind are derived when the parser reaches a position. Matches too long for the front go
     // through memory.
     $(#[$attribute])*
-    fn $name(e: &Encoder, prices: &Prices, p: &mut Parse, src: &[u8], from: usize, to: usize, anchor: usize) {
-        use $v::*; const N: usize = 32 / W; let count = to - from; let (least, nearest) = (least(prices.small), nearer(prices.small)); let ([mut rep0, mut rep1], matches, lists) = (e.at.repeat, &p.matches[..], p.lists.first_chunk::<SEGMENT>().unwrap());
+    fn $name(repeat: [u32; 2], prices: &Prices, p: &mut Parse, src: &[u8], from: usize, to: usize, anchor: usize) {
+        use $v::*; const N: usize = 32 / W; let count = to - from; let (least, nearest) = (least(prices.small), nearer(prices.small)); let ([mut rep0, mut rep1], matches, lists) = (repeat, &p.matches[..], p.lists.first_chunk::<SEGMENT>().unwrap());
         // Of constant size, so one look at i spares all others.
         let (cost, far_step, second, steps) = (p.cost.first_chunk_mut::<ROOM>().unwrap(), p.far_step.first_chunk_mut::<ROOM>().unwrap(), p.second.first_chunk_mut::<ROOM>().unwrap(), p.step.first_chunk_mut::<ROOM>().unwrap()); cost[..count + 64].fill(i32::MAX); assert!(count <= SEGMENT && to <= src.len());
         let mut ends = [all(0); N]; for k in 0..N { ends[k] = load(ENDS[k * W..].first_chunk().unwrap()) }
@@ -210,7 +174,7 @@ macro_rules! solver { ($(#[$attribute:meta])* $name:ident, $v:ident) => {
                 macro_rules! offer { ($length:expr, $kind:expr, $distance:expr, $base:expr) => { {
                     let (length, distance, base): (u32, u32, i32) = ($length, $distance, $base); let base = base + if distance < FRESH { prices.fresh } else { 0 }; let token: &[i32; 32] = prices.token[$kind as usize][row..].first_chunk().unwrap(); most = most.max(length); let (b, limit, d) = (all(base), all((length.min(MATCH) as i32 + 1) << 24), all(distance as i32));
                     for k in 0..N { let x = add(load(token[k * W..].first_chunk().unwrap()), b); let better = both(less(x, reached[k]), less(ends[k], limit)); reached[k] = pick(better, x, reached[k]); matched[k] = pick(better, add(ends[k], d), matched[k]) }
-                    if length > MATCH { for l in (MATCH + 1..=length.min(2 * MATCH)).chain([length]) { let c = here + base + token[((l - 1) % MATCH + 1) as usize] + prices.rest[l as usize & 255]; let to = i + l as usize; if c < cost[to] { cost[to] = c; far_step[to] = (l << 24 | distance) as i32 } } }
+                    if length > MATCH { let mut reach = |l: u32| { let c = here + base + token[((l - 1) % MATCH + 1) as usize] + prices.rest[l as usize & 255]; let to = i + l as usize; if c < cost[to] { cost[to] = c; far_step[to] = (l << 24 | distance) as i32 } }; for l in MATCH + 1..length.min(2 * MATCH + 1) { reach(l) } reach(length) }
                 } } }
                 let List { begin, end, triple } = lists[i]; let near = if triple > 0 { triple } else { least };
                 offer!(if triple > 0 { (3 + u32::from(src[at + 3] == src[at + 3 - near as usize])).min(room) } else { 0 }, NEAR, near, prices.offset(near));
@@ -243,11 +207,11 @@ solver!(#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")] solve3, v8);
 #[cfg(all(target_arch = "aarch64", target_feature = "neon", feature = "fast"))]
 solver!(#[target_feature(enable = "neon")] solve2, neon);
 solver!(solve_any, v4);
-crate::wide::tiers!(fn solve(e: &Encoder, prices: &Prices, p: &mut Parse, src: &[u8], from: usize, to: usize, anchor: usize) {
-    3 => solve4(e, prices, p, src, from, to, anchor),
-    2 => solve3(e, prices, p, src, from, to, anchor),
-    neon => solve2(e, prices, p, src, from, to, anchor),
-    _ => solve_any(e, prices, p, src, from, to, anchor),
+crate::wide::tiers!(fn solve(repeat: [u32; 2], prices: &Prices, p: &mut Parse, src: &[u8], from: usize, to: usize, anchor: usize) {
+    3 => solve4(repeat, prices, p, src, from, to, anchor),
+    2 => solve3(repeat, prices, p, src, from, to, anchor),
+    neon => solve2(repeat, prices, p, src, from, to, anchor),
+    _ => solve_any(repeat, prices, p, src, from, to, anchor),
 });
 
 impl Encoder {
@@ -266,21 +230,22 @@ impl Encoder {
         let p = &mut self.parse; p.model = Some(Box::new((prices, seen))); p.matches.resize(SEGMENT * self.nodes.max(2) as usize + 64, Found::default()); p.lists.resize(SEGMENT, List::default()); p.cost.resize(ROOM, 0); p.far_step.resize(ROOM, 0); p.second.resize(ROOM, 0); p.step.resize(ROOM, 0);
     }
 }
-pub(crate) fn run(e: &mut Encoder, s: &mut [u8], source: Source, begin: usize, n: usize) -> usize {
-    let Source { all: src, end } = source; let mut p = std::mem::take(&mut e.parse); let mut model = p.model.take().unwrap(); let (prices, seen) = &mut *model; let (mut anchor, mut skip, mut from) = (begin, 0, begin);
+pub(crate) fn run(e: &mut Encoder, source: Source, begin: usize, n: usize) -> usize {
+    let mut out = e.sink.take().unwrap();
+    let Source { all: src, end } = source; let mut p = std::mem::take(&mut e.parse); let mut model = p.model.take().unwrap(); let (prices, seen) = &mut *model; let (mut anchor, mut skip, mut from) = (begin, 0, begin); view!(v: 16 = src, n.min(src.len() - 16));
     while from < n {
         let to = n.min(from + SEGMENT); p.lists[..to - from].fill(List::default());
         if e.nodes > 0 { collect_trees(e, &mut p, src, from, to, end, &mut skip) } else { collect_rows(e, &mut p, src, from, to, src.len(), &mut skip) } if e.entropy { collect_triples(e, &mut p, src, from, to, end) }
         let passes = if !e.entropy { 1 } else if e.passes < 2 && e.fresh { 2 } else { e.passes }; e.fresh = false;
-        for pass in 0..passes { if e.stale { prices.learn(seen) } solve(e, prices, &mut p, src, from, to, anchor); e.stale = e.entropy; if e.stale { seen.observe(e, &p, src, from, anchor, pass > 0) } }
+        for pass in 0..passes { if e.stale { prices.learn(seen) } solve([out.repeat(0), out.repeat(1)], prices, &mut p, src, from, to, anchor); e.stale = e.entropy; if e.stale { seen.observe(e, [out.repeat(0), out.repeat(1)], &p, src, from, anchor, pass > 0) } }
         let mut path = p.path.iter().rev().map(|&node| { let step = p.step[node as usize]; (from + node as usize - (step >> 24) as usize, step >> 24, step & 0xffffff) }).peekable();
         while let Some((start, mut length, offset)) = path.next() {
             // Rejoin what the search limit cut.
             while let Some((_, more, _)) = path.next_if(|x| x.2 == offset && x.0 == start + length as usize) { length += more }
-            let run = (start - anchor) as u32; if src.len() >= start + 16 { let mut at = e.at; e.sequence(s, &mut at, source, anchor, run, length, offset, e.small); e.at = at } else { e.split(s, source, anchor, run, length, offset) }
+            let run = (start - anchor) as u32; if !v.at(start as u32).is_some_and(|to| out.sequence(&v, to, run, length, offset, e.small)) { out = e.split(out, source, anchor, run, length, offset) }
             anchor = start + length as usize;
         }
         from = to;
     }
-    p.model = Some(model); e.parse = p; anchor
+    p.model = Some(model); e.parse = p; e.sink = Some(out); anchor
 }

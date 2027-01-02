@@ -1,6 +1,6 @@
 //! The encoder: blocks of commands, and what they are coded with. Its output is that of the C code, byte for byte.
 use std::{sync::{Arc, OnceLock, atomic::{AtomicUsize, Ordering::Relaxed}}, thread};
-use crate::{BLOCK, Error, Step, LZ, NEAR, RAW, REP1, REPEAT, bias, dictionary::{COMMON, Dictionary}, find, hash, largest, least, near_bytes, optimal, tables::{Copied, NEAREST_COPY}, pack::{Code, Writer, put_varint}, wide::{piece, piece_mut}};
+use crate::{BLOCK, Error, Step, LZ, RAW, REPEAT, dictionary::{COMMON, Dictionary}, find, hash, known::sink::{SLACK, Sink, Streams}, largest, near_bytes, optimal, tables::{Copied, NEAREST_COPY}, pack::{Code, Writer, put_varint}};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Entropy { #[default] None, Light, Full }
@@ -13,57 +13,17 @@ impl Default for Options { fn default() -> Self { Options { level: 6, entropy: E
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending { More, Flush, End }
 
-pub(crate) const REP0: u8 = 0;
-pub(crate) const FAR: u8 = 3;
-const LITERALS: u32 = 7;
-pub(crate) const MATCH: u32 = 31;
-const LINK: u32 = 16;
-const SLACK: usize = 64;
 const AHEAD: usize = 256;
 const MOST_THREADS: u32 = 256;
 // Without entropy coding, matches pay for the time that they cost decoders. One of the last few bytes has to wait until these are in the cache,
 // and one of long ago may not be there anymore.
 pub(crate) const FRESH: u32 = 64;
 pub(crate) const STALE: u32 = 1 << 20;
-// The first offset too far for the near class.
-pub(crate) const fn nearer(small: bool) -> u32 { least(small) + (1 << (8 * near_bytes(small))) }
 pub(crate) const fn width(x: u64) -> u32 { u64::BITS - x.leading_zeros() }
 
 /// Input, with what may be read behind its end.
 #[derive(Clone, Copy)]
 pub(crate) struct Source<'a> { pub all: &'a [u8], pub end: usize }
-
-// Where a block's streams end. Matchers hold it, and the streams, in locals.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Cursor { tokens: [usize; 4], classes: usize, nears: usize, fars: usize, literals: usize, subtracted: usize, commands: u32, most: u32, room: u32, longest: u32, held: u32, pub repeat: [u32; 2], entropy: bool, extended: bool, small: bool }
-impl Cursor {
-    #[inline(always)]
-    fn command(&mut self, s: &mut [u8], count: u32, length: u32, kind: u8) {
-        self.held = (self.held & 0xff) >> 2 | u32::from(kind) << 6; s[self.classes + (self.commands >> 2) as usize] = self.held as u8; self.commands += 1;
-        let to = &mut self.tokens[if self.entropy { kind as usize & 3 } else { 0 }]; s[*to] = (count << 5 | length) as u8; *to += 1;
-    }
-    // What a command without a match takes from a run too long for a token with one.
-    #[inline(always)]
-    fn link(&self, run: u32) -> u32 { if self.entropy && run >= LINK { LINK } else { run.min(if self.extended { 15 } else { LITERALS }) } }
-    #[inline(always)]
-    fn copy(&mut self, s: &mut [u8], mut count: u32, length: u32, offset: u32, small: bool) {
-        while count > LITERALS { let n = self.link(count); self.command(s, n & 7, 0, REP0); count -= n }
-        let same = offset == self.repeat[0]; let carries = !same & (offset != self.repeat[1]); let close = offset < nearer(small); let code = bias(small).wrapping_sub(offset).to_le_bytes();
-        *piece_mut(s, self.nears).unwrap() = code; *piece_mut(s, self.fars).unwrap() = code; self.nears += near_bytes(small) * usize::from(carries & close); self.fars += (near_bytes(small) + 1) * usize::from(carries & !close);
-        self.repeat = [offset, if same { self.repeat[1] } else { self.repeat[0] }]; self.command(s, count, length, if carries { if close { NEAR } else { FAR } } else if same { REP0 } else { REP1 });
-    }
-    // Entropy blocks choose at their end between literals and their differences from the last command's source.
-    #[inline(always)]
-    fn literals(&mut self, s: &mut [u8], src: &[u8], from: usize, count: u32) {
-        let back = self.repeat[0].max(16) as usize; let mut k = 0;
-        loop {
-            let mut x: [u8; 16] = *piece(src, from + k).unwrap(); *piece_mut(s, self.literals + k).unwrap() = x;
-            if self.entropy { let y: &[u8; 16] = piece(src, from + k - back).unwrap(); for j in 0..16 { x[j] = x[j].wrapping_sub(y[j]) } *piece_mut(s, self.literals + self.subtracted + k).unwrap() = x }
-            k += 16; if k >= count as usize { break }
-        }
-        self.literals += count as usize;
-    }
-}
 
 // Symbols that share a table, and what they cost. Tables are priced above their size, since building one takes as long as coding some ten
 // thousand symbols. Least is its entropy in bytes.
@@ -107,7 +67,6 @@ pub struct Encoder {
     // stored. Units start as parts of `grid` bytes. A run of more than `run` literals ends a block. Raw blocks have long tokens when extended.
     pub(crate) entropy: bool, pub(crate) small: bool, block: u32, grid: usize, run: u32, pub(crate) coding: f32, storing: f32, pub(crate) level: i32,
     pub(crate) window: u32, pub(crate) window_bits: u32, pub(crate) hash_bits: u32, pub(crate) nodes: u32, pub(crate) passes: u32,
-    pub(crate) at: Cursor, base: Cursor, saved: [u32; 2],
     // `begin` is the first byte of the current block; before it are `stored` bytes that await raw blocks. Fresh: there are no statistics yet.
     // Stale: prices do not follow them.
     position: usize, begin: usize, stored: usize, pub(crate) fresh: bool, pub(crate) stale: bool,
@@ -121,7 +80,7 @@ pub struct Encoder {
     // The bytes of a thread's job, 0 without threads, and those before it that it knows. Running: another job came first. Tally: all symbols, for
     // training.
     pub(crate) tally: Option<Box<[Part; 12]>>, options: Options, job: usize, overlap: usize, running: bool, crew: Vec<Encoder>,
-    out: Vec<u8>, coded: Vec<u8>, writer: Writer, plane: Vec<u8>, pub(crate) books: Vec<Model>, streams: Vec<u8>, pub(crate) tables: find::Tables, pub(crate) parse: optimal::Parse,
+    out: Vec<u8>, coded: Vec<u8>, writer: Writer, plane: Vec<u8>, pub(crate) books: Vec<Model>, lane_room: usize, pub(crate) sink: Option<Sink>, pub(crate) tables: find::Tables, pub(crate) parse: optimal::Parse,
 }
 impl Encoder {
     pub fn new() -> Self { Self::default() }
@@ -157,11 +116,8 @@ impl Encoder {
         self.window_bits = if wide { 24 } else if o.window != 0 { o.window } else { preset.window }.min(fits.max(10)); self.window = (1 << self.window_bits) - 1;
         self.reach_bits = if far { if o.window != 0 { o.window } else { (width(known) + 1).min(30) }.min(fits) } else { self.window_bits }; self.far_bits = if far { self.reach_bits - 6 } else { 0 }; self.reach = if self.reach_bits > 24 { 1 << self.reach_bits } else { self.window };
         self.known = 0; self.small = self.reach_bits <= 16 && o.dictionary.is_none(); self.block = if o.block != 0 { o.block } else if self.entropy { BLOCK as u32 } else { 1 << 17 }.min(largest(self.reach_bits) as u32);
-        // A block ends once it has 2048 commands more than one for every four bytes; one step adds 2048 at most. Slack absorbs whole-word stores.
-        let n = size.map_or(self.block, |n| n.min(self.block.into()) as u32) as usize; let most = n / 4 + 2048; let m = most + 2048 + SLACK; let kinds = if self.entropy { 4 } else { 1 }; self.writer.open(if self.entropy { n / 6 + 64 } else { 0 });
-        let (c, l) = (kinds * m, (kinds + 6) * m); let subtracted = if self.entropy { n + SLACK } else { 0 }; self.streams.resize(l + subtracted + n + SLACK, 0);
-        self.base = Cursor { tokens: std::array::from_fn(|k| if k < kinds { k * m } else { 0 }), classes: c, nears: c + m, fars: c + 3 * m, literals: l, subtracted, most: most as u32, room: self.block, longest: 96, repeat: [least(self.small); 2], entropy: self.entropy, extended: !self.entropy && (fast || self.small), small: self.small, ..Cursor::default() };
-        self.at = self.base; self.saved = self.base.repeat; self.stored = 0; self.fresh = true; self.stale = false; self.checksum = o.checksum; self.check = 0; self.factor = 1; self.position = 0; self.moved = 0; self.left = size;
+        let n = size.map_or(self.block, |n| n.min(self.block.into()) as u32); self.sink = Some(Sink::new(self.sink.take(), n, self.entropy, !self.entropy && (fast || self.small), self.small)); self.lane_room = if self.entropy { n as usize / 6 + 64 } else { 0 }; self.writer.open(self.lane_room);
+        self.stored = 0; self.fresh = true; self.stale = false; self.checksum = o.checksum; self.check = 0; self.factor = 1; self.position = 0; self.moved = 0; self.left = size;
         self.books.clear(); if self.entropy { let first = if self.small { Some(&*COMMON) } else { o.dictionary.as_ref().map(|d| &*d.books) }; match first { Some(books) => self.books.extend(books.iter().map(|b| Model { lengths: b.lengths, known: b.longest > 0, ready: b.longest > 0 })), None => self.books.resize(12, Model { lengths: [0; 256], known: false, ready: false }) } }
         self.size_tables(total); if o.level >= 10 { self.begin_parse() }
         self.job = 1 << self.window_bits.max(22); self.overlap = self.job >> if o.level < 5 { 3 } else { 2 }; self.running = false; if o.threads < 2 || size.is_some_and(|n| n <= self.job as u64) { self.job = 0 } self.options.clone_from(o); Ok(())
@@ -209,12 +165,11 @@ impl Encoder {
         if self.job > 0 { return self.jobs(*src, n) } let mut copies = Vec::new(); if self.far_bits > 0 { self.find_copies(*src, self.position, self.position + n, Some(&mut copies)) } self.range(*src, self.position + n, &copies);
     }
     fn range(&mut self, src: Source, stop: usize, copies: &[Copied]) {
-        let mut s = std::mem::take(&mut self.streams); let mut copies = copies.iter().peekable();
+        let mut copies = copies.iter().peekable();
         while self.position < stop {
-            let next = copies.peek().map_or(stop, |c| c.start); if self.position < next { self.chunk(&mut s, src, (next - self.position).min(BLOCK)); continue }
+            let next = copies.peek().map_or(stop, |c| c.start); if self.position < next { self.chunk(src, (next - self.position).min(BLOCK)); continue }
             let c = copies.next().unwrap(); self.begin = next; self.repeat(src, c.length, c.offset); self.position += c.length;
         }
-        self.streams = s;
     }
     // Jobs know what is right before them, but neither the repeats nor the code tables that the one before ends with, hence a restart.
     fn jobs(&mut self, src: Source, n: usize) {
@@ -233,11 +188,9 @@ impl Encoder {
     }
 
     // Encodes the next n bytes with matches among all that came before.
-    fn chunk(&mut self, s: &mut [u8], src: Source, n: usize) {
-        let (begin, stop) = (self.position, self.position + n); let mut anchor = begin; self.begin = begin; self.position = stop;
-        if begin < 32 { self.at.longest = 0 }  // The slow path, since the first literals have nothing before them to differ from.
-        if n >= 8 && src.all.len() - begin >= 64 { anchor = find::run(self, s, src, begin, stop) }
-        self.finish(s, src, anchor, stop - anchor); self.store(src);
+    fn chunk(&mut self, src: Source, n: usize) {
+        let (begin, stop) = (self.position, self.position + n); let mut anchor = begin; self.begin = begin; self.position = stop; if begin < 32 { self.sink().at_once(false) }
+        if n >= 8 && src.all.len() - begin >= 64 { anchor = find::run(self, src, begin, stop) } self.finish(src, anchor, stop - anchor); self.store(src);
     }
 
     // Partitions a stream greedily: starts from a grid and merges neighbours while one table is cheaper than two.
@@ -275,65 +228,46 @@ impl Encoder {
     }
     fn repeat(&mut self, src: Source, mut length: usize, offset: u32) { while length > 0 { let n = length.min(largest(self.reach_bits)); self.header(src, REPEAT, n, offset as usize, 0); self.begin += n; length -= n } }
 
-    fn flush(&mut self, s: &mut [u8], src: Source) {
-        let (c, b) = (self.at, self.base); let bytes = (self.block - c.room) as usize; if bytes == 0 { return }
-        let (n, part) = (c.commands as usize, c.commands & 3); if part > 0 { s[c.classes + n / 4] = ((c.held & 0xff) >> (2 * (4 - part))) as u8 }
-        let s = &*s; let near = near_bytes(c.small); let (classes, nears, fars, plain) = (&s[b.classes..][..n.div_ceil(4)], &s[b.nears..c.nears], &s[b.fars..c.fars], &s[b.literals..c.literals]);
-        let (mut size, mut subtract, mut lanes, mut before) = (classes.len() + nears.len() + fars.len() + plain.len() + n, false, 0, Vec::new());
-        if c.entropy {
+    fn sink(&mut self) -> &mut Sink { self.sink.as_mut().unwrap() }
+    fn flush(&mut self, src: Source) {
+        let bytes = self.sink().bytes(); if bytes == 0 { return } let mut k = self.sink.take().unwrap(); let Streams { classes, tokens, nears, fars, plain, differences, commands } = k.streams(); let near = near_bytes(self.small);
+        let (mut size, mut subtract, mut lanes, mut before) = (classes.len() + nears.len() + fars.len() + plain.len() + commands, false, 0, Vec::new());
+        if self.entropy {
             if let Some(all) = &mut self.tally {
-                all[0].add(classes); for k in 0..4 { all[1 + k].add(&s[b.tokens[k]..c.tokens[k]]) } all[5].add(plain); all[11].add(&s[b.literals + b.subtracted..c.literals + b.subtracted]);
+                all[0].add(classes); for k in 0..4 { all[1 + k].add(tokens[k]) } all[5].add(plain); all[11].add(differences);
                 for (i, &x) in fars.iter().enumerate() { all[6 + i % 3].count[x as usize] += 1 } for (i, &x) in nears.iter().enumerate() { all[9 + i % 2].count[x as usize] += 1 }
             }
-            before = self.books.clone(); self.coded.clear(); self.writer.open(self.lane_room()); self.units(0, classes); for k in 0..4 { self.units(1 + k, &s[b.tokens[k]..c.tokens[k]]) }
+            before = self.books.clone(); self.coded.clear(); self.writer.open(self.lane_room); self.units(0, classes); for k in 0..4 { self.units(1 + k, tokens[k]) }
             // An eighth of the literals shows whether differences are cheaper.
-            let differences = &s[b.literals + b.subtracted..c.literals + b.subtracted]; let [x, y] = [plain, differences].map(|x| { let mut p = Part::new(&[], 0.); for x in x.chunks(4096) { p.add(&x[..x.len().min(512)]) } p.price(self.coding); p.cost });
+            let [x, y] = [plain, differences].map(|x| { let mut p = Part::new(&[], 0.); for x in x.chunks(4096) { p.add(&x[..x.len().min(512)]) } p.price(self.coding); p.cost });
             subtract = y < x; if subtract { self.units(11, differences) } else { self.units(5, plain) }
             self.planes(6, fars, 1 + near); self.planes(9, nears, near); lanes = self.coded.len(); self.writer.close(&mut self.coded); size = self.coded.len();
         }
         // An LZ block that saves too little is stored, and its commands never happened.
-        let kept = !((n == 0 && !c.entropy) || (size + 16) as f32 + self.storing * bytes as f32 >= bytes as f32);
+        let kept = !((commands == 0 && !self.entropy) || (size + 16) as f32 + self.storing * bytes as f32 >= bytes as f32);
         if kept {
-            self.header(src, LZ + u32::from(c.entropy), bytes, size, 2 * n + usize::from(if c.entropy { subtract } else { c.extended }));
-            if c.entropy { self.out.extend_from_slice(&self.coded[lanes..]); self.out.extend_from_slice(&self.coded[..lanes]) } else { for x in [classes, fars, nears, plain, &s[b.tokens[0]..][..n]] { self.out.extend_from_slice(x) } }
-        } else { self.stored += bytes; self.at.repeat = self.saved; if c.entropy { self.books = before } }
-        self.begin += bytes; self.saved = self.at.repeat; self.at = Cursor { repeat: self.saved, ..self.base };
-    }
-    fn lane_room(&self) -> usize { self.base.subtracted.saturating_sub(SLACK) / 6 + 64 }
-
-    // Literals of a command, or those that end a block and stay as they are.
-    fn append(&mut self, s: &mut [u8], src: Source, from: usize, n: u32, command: bool) {
-        let c = &mut self.at; let (back, n) = (c.repeat[0].max(16) as usize, n as usize); if command && from >= back && src.all.len() - from >= n + 16 { c.literals(s, src.all, from, n as u32); return }
-        for to in [c.literals, c.literals + c.subtracted] { s[to..to + n].copy_from_slice(&src.all[from..from + n]) }
-        if command && c.entropy { for p in from.max(back)..from + n { s[c.literals + c.subtracted + p - from] = src.all[p].wrapping_sub(src.all[p - back]) } }
-        c.literals += n;
+            self.header(src, LZ + u32::from(self.entropy), bytes, size, 2 * commands + usize::from(if self.entropy { subtract } else { self.level < 0 || self.small }));
+            if self.entropy { self.out.extend_from_slice(&self.coded[lanes..]); self.out.extend_from_slice(&self.coded[..lanes]) } else { for x in [classes, fars, nears, plain, tokens[0]] { self.out.extend_from_slice(x) } }
+        } else { self.stored += bytes; if self.entropy { self.books = before } }
+        self.begin += bytes; k.clear(kept); self.sink = Some(k);
     }
     // Ends the current block with n further literals, in as many blocks as they need.
-    fn finish(&mut self, s: &mut [u8], src: Source, mut from: usize, mut n: usize) {
-        loop { let k = n.min(self.at.room as usize); self.append(s, src, from, k as u32, false); self.at.room -= k as u32; from += k; n -= k; self.flush(s, src); if n == 0 { break } }
+    fn finish(&mut self, src: Source, mut from: usize, mut n: usize) {
+        loop { let k = self.sink(); let some = n.min(k.room() as usize); k.append(src.all, from, some as u32, false); from += some; n -= some; self.flush(src); if n == 0 { break } }
     }
     // Long sequences, those that cross into another block, and those at the end of the input.
     #[cold] #[inline(never)]
-    pub(crate) fn split(&mut self, s: &mut [u8], src: Source, mut from: usize, mut count: u32, mut length: u32, offset: u32) {
-        let young = from + count as usize + (length as usize) < 16; let c = self.at; self.at.longest = self.base.longest; if c.commands > c.most { self.flush(s, src) }
+    pub(crate) fn split(&mut self, out: Sink, src: Source, mut from: usize, mut count: u32, mut length: u32, offset: u32) -> Sink {
+        let young = from + count as usize + (length as usize) < 16; self.sink = Some(out); self.sink().at_once(true); if self.sink().full() { self.flush(src) }
         // Literals that end a block need no commands; a long run is worth a block of its own.
-        if count > self.run { self.finish(s, src, from, count as usize); from += count as usize; count = 0 }
-        if length > if c.entropy { 32768 } else { 512 } { if count > 0 { self.finish(s, src, from, count as usize) } else { self.flush(s, src) } self.repeat(src, length as usize, offset); return }
+        if count > self.run { self.finish(src, from, count as usize); from += count as usize; count = 0 }
+        if length > if self.entropy { 32768 } else { 512 } { if count > 0 { self.finish(src, from, count as usize) } else { self.flush(src) } self.repeat(src, length as usize, offset); return self.sink.take().unwrap() }
         while count + length > 0 {
-            // Flushing may drop a block's commands, and with them its repeats: `copy` classifies afterwards.
-            let rest = self.at.room; if count >= rest { self.finish(s, src, from, rest as usize); from += rest as usize; count -= rest; continue }
-            let (part, small) = (((length - 1) % MATCH + 1).min(rest - count), self.at.small); self.at.room -= count + part;
-            self.append(s, src, from, count, true); from += count as usize; self.at.copy(s, count, part, offset, small); count = 0; length -= part;
+            // Flushing may drop a block's commands, and with them its repeats: they are only known after it.
+            let k = self.sink(); let rest = k.room(); if count >= rest { self.finish(src, from, rest as usize); from += rest as usize; count -= rest; continue }
+            k.append(src.all, from, count, true); from += count as usize; length -= k.long(count, length, offset); count = 0;
         }
-        if young { self.at.longest = 0 }  // Differences still have nothing to refer to.
-    }
-    // Reads up to 16 bytes past the literals, all within the input if as many follow the start of the match.
-    #[inline(always)]
-    pub(crate) fn sequence(&mut self, s: &mut [u8], c: &mut Cursor, src: Source, from: usize, count: u32, length: u32, offset: u32, small: bool) {
-        let total = count + length; if total > c.room || total > c.longest || c.commands > c.most { self.at = *c; self.split(s, src, from, count, length, offset); *c = self.at; return }
-        c.room -= total; c.literals(s, src.all, from, count);
-        // The remainder comes first: its cost hardly depends on where it is, and the links that follow are then all alike.
-        let links = (length - 1) / MATCH; c.copy(s, count, length - links * MATCH, offset, small); for _ in 0..links { c.command(s, 0, MATCH, REP0) }
+        let mut k = self.sink.take().unwrap(); if young { k.at_once(false) } k  // Differences still have nothing to refer to.
     }
 }
 
