@@ -1,4 +1,4 @@
-# Not published: cargo +nightly fuzz run decode
+# Not published: cargo +nightly fuzz run same. Needs clang, so that C is instrumented like Rust.
 [package]
 name = "fuzz"
 version = "0.0.0"
@@ -9,12 +9,12 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-izc = { path = ".." }
+compare = { path = "../compare" }
 libfuzzer-sys = "0.4"
 
 [[bin]]
-name = "decode"
-path = "targets/decode.rs"
+name = "same"
+path = "targets/same.rs"
 test = false
 bench = false
 

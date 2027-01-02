@@ -24,6 +24,15 @@ pub use encode::{Encoder, Ending, Entropy, Options, compress};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { Corrupt, Truncated, Capacity, Memory, Misuse, Checksum, Dictionary, Newer }
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Error::Corrupt => "corrupt input", Error::Truncated => "input ends too early", Error::Capacity => "output does not fit", Error::Memory => "out of memory", Error::Misuse => "invalid arguments, or no reset after an error",
+            Error::Checksum => "checksum does not match", Error::Dictionary => "needs another dictionary", Error::Newer => "needs a newer version of IZC",
+        })
+    }
+}
+impl std::error::Error for Error {}
 
 /// What a call for a part of a stream did. Output is valid until the next one.
 #[derive(Clone, Copy, Debug)]

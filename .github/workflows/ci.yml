@@ -44,6 +44,17 @@ jobs:
         working-directory: rust
       - run: cargo test ${{ matrix.features }}
         working-directory: rust/compare
+      - if: runner.arch == 'X64' && !matrix.features
+        run: for t in 0 1 2; do RUSTFLAGS="--cfg izc_tier=\"$t\"" cargo test --target-dir target/$t || exit 1; done  # As on older processors.
+        working-directory: rust/compare
+  # Both libraries at once: the fuzzer sees the branches of either, and they have to agree on all it thinks of.
+  agree:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: rustup toolchain install nightly --profile minimal && cargo +nightly install cargo-fuzz --locked
+      - run: cargo +nightly fuzz run same --no-trace-compares -- -max_total_time=300 -max_len=3000 -len_control=0
+        working-directory: rust
   # Before a release: everything that takes gigabytes. For tags, and by hand.
   large:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'

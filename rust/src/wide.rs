@@ -1,13 +1,13 @@
 //! Vectors, and what a processor has of them. Everything unsafe is here, in the decoder's two inner loops, and in what the encoder knows.
 #![cfg_attr(feature = "fast", allow(unsafe_code))]
 
-/// 1 with SSE4.1, 2 with AVX2, 3 with AVX-512, 4 with NEON.
+/// 1 with SSE4.1, 2 with AVX2, 3 with AVX-512, 4 with NEON. For tests, `izc_tier` is the most.
 #[cfg(all(target_arch = "x86_64", feature = "fast"))]
 pub(crate) fn tier() -> u32 {
     macro_rules! has { ($($x:tt)*) => { $(is_x86_feature_detected!($x))&&* } }
-    if !has!("sse4.1" "popcnt") { return 0 }
-    if !has!("avx2" "bmi1" "bmi2" "lzcnt") { return 1 }
-    if has!("avx512f" "avx512vl" "avx512bw" "avx512dq" "avx512vbmi" "avx512vbmi2") { 3 } else { 2 }
+    if cfg!(izc_tier = "0") || !has!("sse4.1" "popcnt") { return 0 }
+    if cfg!(izc_tier = "1") || !has!("avx2" "bmi1" "bmi2" "lzcnt") { return 1 }
+    if !cfg!(izc_tier = "2") && has!("avx512f" "avx512vl" "avx512bw" "avx512dq" "avx512vbmi" "avx512vbmi2") { 3 } else { 2 }
 }
 #[cfg(all(target_arch = "aarch64", target_feature = "neon", feature = "fast"))]
 pub(crate) const fn tier() -> u32 { const { assert!(cfg!(target_endian = "little")) } 4 }
