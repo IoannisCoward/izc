@@ -1,5 +1,4 @@
 #define IZC_IMPLEMENTATION
-#define IZC_ASSERT(x) ((x) ? (void)0 : __builtin_trap())
 #define IZC_JOB 16
 #define IZC_CHUNK (1 << 15)
 #include "dictionary.hpp"
