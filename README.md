@@ -9,8 +9,8 @@
 
 **IZC (IZ compression) is a codec built to be your default.**
 
-- **Speed.** Breakthrough decompression at up to 20 GB/s, 2× LZ4 and 3× Zstandard on comparable modes, and faster to compress than either. Whether the priority is ratio, compression speed or decompression speed, it Pareto-dominates both across nearly all tradeoffs.
-- **Safety.** Extensively tested, fuzzed and sanitized in C. The Rust implementation uses exactly the same algorithm, is nearly as fast, and is [proven](DESIGN.md#rust) memory-safe: by Rust itself, and by proofs in Kani and Z3 for the little `unsafe` that this speed takes.
+- **Speed.** Decompression up to 20 GB/s, 2× LZ4 and 3× Zstd on comparable modes, and faster to compress than either. Whether the priority is ratio, compression speed or decompression speed, it Pareto-dominates both across all tradeoffs.
+- **Safety.** Extensively tested, fuzzed and sanitized in C. The Rust implementation uses exactly the same algorithm, is just as fast, and is [proven](DESIGN.md#rust) memory-safe: by Rust itself, and by proofs in Kani and Z3 for the little `unsafe` that this speed takes.
 - **Features.** Streaming, threads, dictionaries, patches, checksums.
 - **Ease.** One C11 header of 2,600 lines, no dependencies. Also for C++20, Rust and the command line.
 - **Support.** Kernels tuned for SSE4.1, AVX2, AVX-512, and NEON on ARM. Plain C everywhere else.
