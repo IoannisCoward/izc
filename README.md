@@ -7,6 +7,8 @@
 
 <h3 align="center">The future is smaller.</h3>
 
+IZC is a state-of-the-art lossless codec, designed to outperform every general-purpose alternative, with rich features and proven safety.
+
 - **Speed.** IZC decompresses at up to 20 GB/s, 2× LZ4 and 3× Zstd on comparable modes, and compresses faster than either. Whether the priority is ratio, compression speed or decompression speed, it Pareto-dominates both across all tradeoffs.
 - **Safety.** Extensively tested, fuzzed and sanitized in C. The Rust implementation uses exactly the same algorithm, is just as fast, and is [proven](DESIGN.md#rust) memory-safe: by Rust itself, and by proofs in Kani and Z3 for the little unsafe code needed.
 - **Features.** Streaming, threads, dictionaries, patches, checksums.
