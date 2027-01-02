@@ -11,7 +11,7 @@ static std::vector<uint8_t> generate(std::span<const uint8_t> code, size_t size,
         const uint32_t op = next(), n = next() + 1u;
         if (op < 64) for (uint32_t i = 0; i < n % 40 + 1; ++i) out.push_back(next());
         else if (op < 176 && !out.empty()) {  // A copy: near, far or very far, with changes now and then.
-            const size_t back = 1 + (next() + 256u * next() * (op & 1) + 65536u * (op & 2 ? next() % 32 : 0)) % out.size(); const uint32_t length = op & 4 ? n * (op & 8 ? 256 : 8) : n % 24 + 1, change = op & 16 ? 5 + next() : 0;
+            const size_t back = 1 + (next() + 256u * next() * (op & 1) + 65536u * (op & 2 ? next() % 32 : 0)) % out.size(); const uint32_t length = op & 4 ? n * (op & 8 ? 256 : 8) : n % 24 + 1, change = op & 16 ? 2 + next() : 0;
             for (uint32_t i = 0; i < length; ++i) out.push_back(uint8_t(out[out.size() - back] + (change && i % change == 0)));
         } else if (op < 200 && out.size() > window) {  // One from as far as commands reach, or almost, over the ends of chunks.
             const size_t back = window - next() % 10; for (uint32_t i = 0; i < n * 64; ++i) out.push_back(out[out.size() - back]);

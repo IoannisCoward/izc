@@ -16,6 +16,8 @@ static std::vector<std::pair<std::string, Data>> corpora() {
         default: { size_t n = std::min<size_t>(random() % 20000, words.size()), at = random() % (words.size() - n + 1); mixed.insert(mixed.end(), words.begin() + ptrdiff_t(at), words.begin() + ptrdiff_t(at + n)); }
     }
     add("mixed", mixed);
+    // Samples of three bytes, of which one is noise, take more commands than anything else.
+    for (uint32_t n : {65'000, 300'000}) { Data samples(n); uint8_t high = 0, middle = 0; for (uint32_t i = 0; i < n; ++i) { if (i % 72 == 0) high = uint8_t(random()), middle = uint8_t(random()); samples[i] = i % 3 == 0 ? uint8_t(random()) : i % 3 == 1 ? middle : high; } add("samples" + std::to_string(n), samples); }
     return all;
 }
 

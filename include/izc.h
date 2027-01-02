@@ -2336,14 +2336,14 @@ static izc_error izc_begin(izc_encoder* e, uint64_t size, uint64_t total, const 
     const uint32_t reach = e->reach_bits = far_ ? (uint32_t)izc_min(o->window ? o->window : izc_min(izc_width(o->dictionary->size) + 1, IZC_MAX_HISTORY - 1), fits) : e->window_bits; e->far_bits = far_ ? reach - 6 : 0; e->reach = reach > IZC_MAX_WINDOW ? 1u << reach : e->window; e->known = 0; e->tiny = reach <= IZC_SMALL_WINDOW && !o->dictionary; e->extended = !e->entropy && (fast || e->tiny);
     e->block = (uint32_t)izc_min(o->block ? o->block : e->entropy ? IZC_BLOCK : 1u << 17, izc_largest(reach));
     if (far_ && !izc_reserve(&e->far_, sizeof(izc_far) << e->far_bits)) return IZC_MEMORY;
-    // A block ends once it has a command for every four bytes, far more than any but hostile input comes to; one step adds 2048 at most. Slack
-    // absorbs whole-word stores. Lanes have room for blocks twice as large as those worth coding.
-    const size_t n = size < e->block ? (size_t)size : e->block, slack = 64, m = izc_min(n, n / 4 + 2048) + slack, kinds = e->entropy ? 4 : 1; e->lane_room = n / 6 + 64;
+    // A block ends once it has 2048 commands more than one for every four bytes; one step adds 2048 at most. Slack absorbs whole-word stores.
+    // Lanes have room for blocks twice as large as those worth coding.
+    const size_t n = size < e->block ? (size_t)size : e->block, slack = 64, most = n / 4 + 2048, m = most + 2048 + slack, kinds = e->entropy ? 4 : 1; e->lane_room = n / 6 + 64;
     if (!izc_reserve_sparse(&e->streams, (kinds + 6) * m + kinds / 4 * (n + slack) + n + slack) || (e->entropy && (!izc_reserve_sparse(&e->payload, IZC_LANES * e->lane_room + 5 * m + n + 8 * n / 2048 + 8192) || !izc_reserve(&e->parts, (n / e->grid + 2) * sizeof(izc_part)))) || !izc_size_tables(e, total)) return IZC_MEMORY;
     if (o->level >= 10) izc_reset_prices(&e->prices, e->entropy, e->tiny, e->coding), memset(&e->seen, 0, sizeof e->seen);
     izc_cursor* const b = &e->base; uint8_t* p = e->streams.data; memset(b, 0, sizeof *b);
     for (uint32_t k = 0; k < kinds; ++k) b->tokens[k] = p, p += m;
-    b->classes = p; p += m; b->nears = p; p += 2 * m; b->fars = p; p += 3 * m; b->literals = p; b->subtracted = e->entropy ? n + slack : 0; b->most = e->block / 4;
+    b->classes = p; p += m; b->nears = p; p += 2 * m; b->fars = p; p += 3 * m; b->literals = p; b->subtracted = e->entropy ? n + slack : 0; b->most = (uint32_t)most;
     b->room = e->block; b->longest = 96; b->repeat[0] = b->repeat[1] = IZC_LEAST(e->tiny); b->tiny = e->tiny; b->entropy = e->entropy; b->extended = e->extended;
     e->at = *b; memcpy(e->saved, b->repeat, sizeof e->saved); e->stored = 0; e->full = false; e->fresh = true; e->stale = false; e->check = 0; e->factor = 1; e->checksum = o->checksum; e->left = size; e->dictionary = o->dictionary;
     if (e->entropy && !izc_first_books(e->books, e->dictionary, e->tiny, &e->common)) return IZC_MEMORY;

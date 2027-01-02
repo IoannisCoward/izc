@@ -28,6 +28,7 @@ impl Source {
             match r.below(8) {
                 0 => { let b = r.below(256) as u8; d.resize(d.len() + l, b) }
                 1 => for _ in 0..l.min(300) { d.push(r.below(256) as u8) },
+                2 if d.len() > 99 && r.one_in(2) => { let w = 2 + r.below(3); for i in 0..l { let x = if i % w == 0 { r.below(256) as u8 } else if i % (24 * w) < w { r.below(256) as u8 } else { d[d.len() - w] }; d.push(x) } }  // Samples take the most commands.
                 2 | 3 if !d.is_empty() => { let back = 1 + r.size(27) % d.len(); for _ in 0..l { d.push(d[d.len() - back]) } }
                 k => { let s = if k < 6 { &self.text } else { &self.code }; let at = r.below(s.len()); d.extend_from_slice(&s[at..s.len().min(at + l)]) }
             }
@@ -36,7 +37,7 @@ impl Source {
     }
 }
 fn options(r: &mut Random) -> Options {
-    Options { level: r.below(16) as i32 - 3, entropy: [Entropy::None, Entropy::Light, Entropy::Full][r.below(3)], window: if r.one_in(2) { 0 } else { 10 + r.below(17) as u32 }, block: if r.one_in(3) { 256 + r.size(20) as u32 } else { 0 }, checksum: r.one_in(2), ..Options::default() }
+    Options { level: r.below(16) as i32 - 3, entropy: [Entropy::None, Entropy::Light, Entropy::Full][r.below(3)], window: if r.one_in(2) { 0 } else { 10 + r.below(17) as u32 }, block: if r.one_in(3) { (256 + r.size(20) as u32).min(1 << 20) } else { 0 }, checksum: r.one_in(2), ..Options::default() }
 }
 fn name(o: &Options, n: usize) -> String { let mut s = String::new(); write!(s, "{n} bytes, level {} {:?} window {} block {} checksum {} dictionary {} threads {}", o.level, o.entropy, o.window, o.block, o.checksum, o.dictionary.is_some(), o.threads).unwrap(); s }
 #[track_caller]
