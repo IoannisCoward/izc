@@ -15,9 +15,10 @@ namespace izc {
 inline constexpr int32_t minLevel = IZC_MIN_LEVEL, maxLevel = IZC_MAX_LEVEL, defaultLevel = IZC_DEFAULT_LEVEL;
 enum class Entropy { Off = IZC_NONE, Light = IZC_LIGHT, On = IZC_FULL };
 struct Error : std::runtime_error { izc_error code; explicit Error(izc_error e) : runtime_error(std::string("IZC: ") + izc_error_text(e)), code(e) {} };
+namespace detail { template<auto F> struct Free { void operator()(auto* p) const { F(p); } }; }
 // Any bytes that both sides know, or what `train` makes of samples. It copies them, and any number of threads can share it.
 class Dictionary {
-    std::unique_ptr<izc_dictionary, decltype([](izc_dictionary* d) { izc_dictionary_free(d); })> dictionary_;
+    std::unique_ptr<izc_dictionary, detail::Free<izc_dictionary_free>> dictionary_;
 public:
     explicit Dictionary(std::span<const uint8_t> data) : dictionary_(izc_dictionary_new(data.data(), data.size())) { if (!dictionary_) throw Error(IZC_DICTIONARY); }
     const izc_dictionary* get() const { return dictionary_.get(); }
@@ -50,14 +51,14 @@ inline Info inspect(View frame) { Info f; detail::check(izc_inspect(frame.data()
 
 // Contexts keep their memory from one frame to the next. Each is for one thread at a time.
 class Compressor {
-    std::unique_ptr<izc_encoder, decltype([](izc_encoder* e) { izc_encoder_free(e); })> encoder_{detail::made(izc_encoder_new())}; izc_options options_;
+    std::unique_ptr<izc_encoder, detail::Free<izc_encoder_free>> encoder_{detail::made(izc_encoder_new())}; izc_options options_;
 public:
     explicit Compressor(const CompressOptions& options = {}) : options_(options) {}
     izc_encoder* get() { return encoder_.get(); }
     Result compress(View src, std::span<uint8_t> dst) { auto r = izc_encoder_run(get(), dst.data(), dst.size(), src.data(), src.size(), options_); detail::check(r.error); return {r.read, r.written}; }
 };
 class Decoder {
-    std::unique_ptr<izc_decoder, decltype([](izc_decoder* d) { izc_decoder_free(d); })> decoder_{detail::made(izc_decoder_new())};
+    std::unique_ptr<izc_decoder, detail::Free<izc_decoder_free>> decoder_{detail::made(izc_decoder_new())};
 public:
     izc_decoder* get() { return decoder_.get(); }
     void use(const Dictionary* dictionary) { izc_decoder_use(get(), dictionary ? dictionary->get() : nullptr); }  // For frames that name it.

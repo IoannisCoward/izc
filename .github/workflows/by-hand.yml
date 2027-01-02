@@ -1,0 +1,18 @@
+# Not on every push: the tests take 12 to 30 minutes on Windows, and GitHub often has no Mac to give.
+name: windows and macos
+on: workflow_dispatch
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2025, with: -A x64 -T v143}
+          - {os: windows-2025, with: -A x64 -T ClangCL}
+          - {os: macos-15, with: -DCMAKE_BUILD_TYPE=Release}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: cmake -S . -B build ${{ matrix.with }}
+      - run: cmake --build build --config Release --parallel 4
+      - run: ctest --test-dir build -C Release --parallel 4 --output-on-failure
