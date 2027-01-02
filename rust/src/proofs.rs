@@ -76,7 +76,7 @@ pub fn unpack_() {
     let f = Fields::unpacked(x, some(2 * commands()), set_layout(any_where(|&l| l == UNPACKED || l == SUBTRACTED))); made(&f, 2 * commands()); assert!(wrote(commands(), f.bytes.as_chunks().0));
 }
 #[kani::proof] #[kani::stub(kinds, kinds_)] #[kani::stub(crate::wide::tier, no_tier)]
-pub fn count_() { by_ones(); let x = bytes(groups()); set_first(x.as_ptr()); if let Ok(c) = Classes::new(x, commands()) { assert!(c.bytes.len() == groups() && c.commands == commands() && find::<CLASSES>(groups()) == (c.count[2], c.count[3])) } }
+pub fn count_() { by_ones(); let x = bytes(groups()); set_first(x.as_ptr()); if let Some(c) = Classes::new(x, commands()) { assert!(c.bytes.len() == groups() && c.commands == commands() && find::<CLASSES>(groups()) == (c.count[2], c.count[3])) } }
 
 // Where fields lead in the output and the literals, one command after the other.
 pub fn after(f: u64, to: usize, from: usize) -> (usize, usize) { (to + count(f, 0) + length(f, 0) + count(f, 1) + length(f, 1) + count(f, 2) + length(f, 2) + count(f, 3) + length(f, 3), from + count(f, 0) + count(f, 1) + count(f, 2) + count(f, 3)) }
@@ -102,19 +102,20 @@ pub fn streams<const LAYOUT: u32, const SMALL: bool>() -> Streams<'static> {
 pub fn output(s: &Streams) -> (&'static mut [u8], State) { let (out, state) = (some(0), State { repeats: any(), window: any(), out: any() }); assume(s.fits(out.len(), &state)); set_start(state.out); assume(sure_groups() == 0 || start() + before(sure_groups()).0 + 32 <= out.len()); (out, state) }
 // Where the groups before one lead in the output and the literals, and those before another in the near and far bytes.
 pub fn lead(g: usize, resolved: usize, small: bool) -> [usize; 4] { let (near, (written, literals), (nears, fars)) = (near_bytes(small), before(g), find::<CLASSES>(resolved)); [start() + written, literals, near * nears, (near + 1) * fars] }
-pub fn leads(p: &Place, g: usize, resolved: usize, small: bool) -> bool { let [at, literals, near, far] = lead(g, resolved, small); p.group == g && p.resolved == resolved && p.at == at && p.literals == literals && p.near == near && p.far == far && p.previous <= CODES }
-pub fn place(g: usize, resolved: usize, small: bool) -> Place { let [at, literals, near, far] = lead(g, resolved, small); Place { group: g, resolved, at, literals, near, far, ahead: any(), previous: code() } }
+pub fn both(near: usize, far: usize) -> u64 { near as u64 | (far as u64) << 32 }
+pub fn leads(p: &Place, g: usize, resolved: usize, small: bool) -> bool { let [at, literals, near, far] = lead(g, resolved, small); p.group == g && p.resolved == resolved && p.at == at && p.literals == literals && p.read == both(near, far) && p.previous <= CODES }
+pub fn place(g: usize, resolved: usize, small: bool) -> Place { let [at, literals, near, far] = lead(g, resolved, small); Place { group: g, resolved, at, literals, read: both(near, far), ahead: any(), previous: code() } }
 
 // The first groups, which are sure to have room.
 pub fn fits(groups: usize, behind: usize, room: usize) -> bool { groups < self::groups() && behind <= room && before(groups).0 <= room - behind }
 // Fields lead from where the groups before one do to where it does: adding up one command after the other, or lengths and literals apart, is the same.
 #[kani::proof] #[kani::solver(cadical)]
 pub fn account() {
-    let small = || any_where(|&n: &usize| n < 1 << 40); let (start, l, m, f) = (small(), small(), small(), any()); let (first, mut to, mut lengths, mut literals) = (start + (l + m), start + (l + m), l, m);
+    let small = || any_where(|&n: &usize| n < BLOCK); let (start, l, m, f) = (small(), small(), small(), any()); let (first, mut to, mut lengths, mut literals) = (start + (l + m), start + (l + m), l, m);
     macro_rules! one { ($($i:literal)*) => { $( to = to + count(f, $i) + length(f, $i); lengths += length(f, $i); literals += count(f, $i); let same = to == start + (lengths + literals); assert!(same); assume(same); )* } } one!(0 1 2 3);
     assert!(after(f, first, m) == (start + (lengths + literals), literals));
-    let (nears, fars, class, small) = (small(), small(), any(), any()); let ((_, n, f), near, before) = (four(class), near_bytes(small), any_where(|&n: &usize| n < BLOCK)); let mut p = Place { group: 0, resolved: before, at: 0, literals: 0, near: near * nears, far: (near + 1) * fars, ahead: 0, previous: 0 };
-    p.read(reads(class, small)); assert!(p.resolved == before + 1 && p.near == near * (nears + n as usize) && p.far == (near + 1) * (fars + f as usize));
+    let (nears, fars, class, small) = (small(), small(), any(), any()); let ((_, n, f), near, before) = (four(class), near_bytes(small), any_where(|&n: &usize| n < BLOCK)); let mut p = Place { group: 0, resolved: before, at: 0, literals: 0, read: both(near * nears, (near + 1) * fars), ahead: 0, previous: 0 };
+    p.read(reads(class, small)); assert!(p.resolved == before + 1 && p.near() == near * (nears + n as usize) && p.far() == (near + 1) * (fars + f as usize));
 }
 pub fn exact_(out: &mut [u8], at: usize, literals: &[u8], length: usize, _: usize, _: Option<usize>) -> bool { assert!(at <= out.len() && literals.len() <= out.len() - at && length <= out.len() - at - literals.len() && literals.len() < 24 && length < 32); any() }
 #[kani::proof] #[kani::unwind(33)]
@@ -124,8 +125,8 @@ pub fn group_(b: &[u8], i: usize) -> [u8; 8] { assert!(i < b.len()); let at = |i
 pub fn careful_<const LAYOUT: u32, const SMALL: bool>() {
     block(); let g = turn(); assume(g < groups()); let (at, literals) = (any_where(|&n| n < 1 << 40), any_where(|&n| n < 1 << 40)); let field = bytes(size(LAYOUT) / 4 * commands());
     let mut s = Streams { classes: Classes { bytes: &[], commands: commands(), count: [0; 4] }, fields: Fields { bytes: field, commands: commands(), layout: LAYOUT, literals: 0, matched: 0 }, small: SMALL, nears: &[], fars: &[], literals: &[] };
-    let f = fields::<LAYOUT>(&s, g) & here(g); assume(f & 0xe000e000e000e0 == 0 && count(f, 0) < 24 && count(f, 1) < 24 && count(f, 2) < 24 && count(f, 3) < 24); let (to, from) = after(f, at, literals); s.literals = some(from + 16); let out = some(to); let mut p = Place { group: g, resolved: any(), at, literals, near: any(), far: any(), ahead: any(), previous: code() }; let (near, far, resolved) = (p.near, p.far, p.resolved);
-    if careful::<LAYOUT, SMALL>(&s, out, [code(), code(), code(), code()], &mut p) { assert!((p.group, p.at, p.literals) == (g + 1, to, from) && (p.near, p.far, p.resolved) == (near, far, resolved) && p.previous <= CODES) }
+    let f = fields::<LAYOUT>(&s, g) & here(g); assume(f & 0xe000e000e000e0 == 0 && count(f, 0) < 24 && count(f, 1) < 24 && count(f, 2) < 24 && count(f, 3) < 24); let (to, from) = after(f, at, literals); s.literals = some(from + 16); let out = some(to); let mut p = Place { group: g, resolved: any(), at, literals, read: any(), ahead: any(), previous: code() }; let (read, resolved) = (p.read, p.resolved);
+    if careful::<LAYOUT, SMALL>(&s, out, [code(), code(), code(), code()], &mut p) { assert!((p.group, p.at, p.literals) == (g + 1, to, from) && (p.read, p.resolved) == (read, resolved) && p.previous <= CODES) }
 }
 macro_rules! each { ($($name:ident $layout:ident;)*) => { $( mod $name {
     use super::*;
@@ -177,9 +178,9 @@ macro_rules! tiers_ { ($($tier:ident $resolver:ident $walk:ident $run:ident $all
         block(); let g = turn(); assume(g + 1 < groups()); let fields = bytes(size(LAYOUT) / 4 * commands()); let classes = bytes(groups()); let f = split_::<LAYOUT>(any());
         let i = size(LAYOUT) * g; if LAYOUT >= UNPACKED { assume(*fields[i..].first_chunk::<8>().unwrap() == f.to_le_bytes()) } else { let x: [u8; 8] = any(); assume(fields[i] == x[0] && fields[i + 1] == x[1] && fields[i + 2] == x[2] && fields[i + 3] == x[3] && split_::<LAYOUT>(x) == f) }
         let read = if g + $by < groups() { reads(classes[g + $by], SMALL) } else { 0 };
-        let (at, literals) = (any_where(|&n| n < 1 << 40), any_where(|&n| n < 1 << 40)); let (to, from) = after(f, at, literals); let (near, far) = (any_where(|&n| n < 1 << 40), any_where(|&n| n < 1 << 40)); let (n, f) = (near + (read as u32) as usize, far + (read >> 32) as usize);
+        let (at, literals) = (any_where(|&n| n < 1 << 40), any_where(|&n| n < 1 << 40)); let (to, from) = after(f, at, literals); let (near, far) = (any_where(|&n| n < 1 << 31), any_where(|&n| n < 1 << 31)); let (n, f) = (near + (read as u32) as usize, far + (read >> 32) as usize);
         let s = Streams { classes: Classes { bytes: classes, commands: 0, count: [0; 4] }, fields: Fields { bytes: fields, commands: 0, layout: LAYOUT, literals: 0, matched: 0 }, small: SMALL, nears: some(n + 8), fars: some(f + 16), literals: some(from + 16) }; let out = some(to + 32);
-        let p = Place { group: g, resolved: 0, at, literals, near, far, ahead: any(), previous: code() }; let last: *const u8 = &s.classes.bytes[groups() - 1]; let low = set_out(&s, out);
+        let p = Place { group: g, resolved: 0, at, literals, read: both(near, far), ahead: any(), previous: code() }; let last: *const u8 = &s.classes.bytes[groups() - 1]; let low = set_out(&s, out);
         #[allow(unused_unsafe)] let mut w = unsafe { $walk::<LAYOUT, SMALL>::new(&s, low, &p, resolver(), queue()) }; w.least = cast([any::<u32>(); 4]); assume(w.is_at(g, [at, literals, near, far]));
         if unsafe { w.group(starts()[5], last) } { assert!(w.is_at(g + 1, [to, from, n, f])) } else { assert!(w.is_at(g, [at, literals, near, far])) }
     }
@@ -217,8 +218,8 @@ macro_rules! tiers_ { ($($tier:ident $resolver:ident $walk:ident $run:ident $all
     fn sure_<const LAYOUT: u32>(s: &Streams, room: usize) -> usize { assert!(room == sizes()[3] - start() && room >= s.fields.literals + s.fields.matched); sure_groups() }
     // `account` shows what it really does.
     fn read_(p: &mut Place, _: u64) {
-        let (near, all) = (near_bytes(tiny()), ahead(p.group, $by)); let go = |p: &mut Place, to: usize| { let (nears, fars) = find::<CLASSES>(to); (p.resolved, p.near, p.far) = (to, near * nears, (near + 1) * fars) };
-        assert!(p.resolved < all && (p.near, p.far) == { let (nears, fars) = find::<CLASSES>(p.resolved); (near * nears, (near + 1) * fars) }); let to = if p.group == 0 && !filled() { any_where(|&g| g == one() || g == all) } else { all }; assume(to > p.resolved && to <= all); set_filled(true); go(p, to)
+        let (near, all) = (near_bytes(tiny()), ahead(p.group, $by)); let at = |g: usize| { let (nears, fars) = find::<CLASSES>(g); both(near * nears, (near + 1) * fars) };
+        assert!(p.resolved < all && p.read == at(p.resolved)); let to = if p.group == 0 && !filled() { any_where(|&g| g == one() || g == all) } else { all }; assume(to > p.resolved && to <= all); set_filled(true); (p.resolved, p.read) = (to, at(to))
     }
     #[allow(unsafe_code)]
     fn whole<const LAYOUT: u32, const SMALL: bool>() {

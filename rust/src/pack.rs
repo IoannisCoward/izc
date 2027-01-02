@@ -74,22 +74,26 @@ impl Code {
     }
 }
 
+// Codes of a length ascend with their symbols, and those of each length follow the ones before. Lengths are below.
+pub(crate) fn codes(lengths: &[u8; 256]) -> [u32; 256] {
+    let mut next = [0u32; BITS as usize + 2]; for &l in lengths { next[l as usize + 1] += 1 } next[1] = 0; let mut first = 0; for x in &mut next[1..=BITS as usize] { first = (first + *x) << 1; *x = first }
+    lengths.map(|l| if l == 0 { 0 } else { let x = &mut next[l as usize]; *x += 1; reverse(*x - 1, l.into()) << 8 | u32::from(l) })
+}
+
 /// A block's lanes: where each ends, `room` bytes apart, and up to seven bits that are not there yet.
 #[derive(Default)]
 pub(crate) struct Writer { data: Vec<u8>, room: usize, to: [usize; LANES], bits: [u64; LANES], held: [u32; LANES] }
 impl Writer {
     pub fn open(&mut self, room: usize) { self.data.resize(LANES * room, 0); self.room = room; self.to = std::array::from_fn(|k| k * room); self.bits = [0; LANES]; self.held = [0; LANES] }
     pub fn fits(&self, n: u32) -> bool { self.to.iter().enumerate().map(|(k, to)| to - k * self.room).max().unwrap() + n as usize / LANES * BITS as usize / 8 + 16 <= self.room }
-    /// Appends `src` as a unit, whose table may be the stream's last one so far. What is not in the lanes goes to `out`.
-    pub fn unit(&mut self, out: &mut Vec<u8>, src: &[u8], c: &Code, again: bool, last: bool) {
+    /// Appends `src` as a unit, whose table may be the stream's last one so far, and its codes `ready`. What is not in the lanes goes to `out`.
+    pub fn unit(&mut self, out: &mut Vec<u8>, src: &[u8], c: &Code, ready: Option<&[u32; 256]>, again: bool, last: bool) {
         let n = src.len(); let count = if last { 0 } else { (n as u64) << 2 };
         if c.used == 0 || n < c.bytes as usize { put_varint(out, count); out.extend_from_slice(src); return }
         if c.used == 1 { put_varint(out, count | 1); out.push(c.only); return }
         put_varint(out, count | if again { 3 } else { 2 }); if !again { out.extend(nibbles(&c.lengths).chunks(2).map(|x| x[0] | x.get(1).unwrap_or(&0) << 4)) }
-        // Codes of a length ascend with their symbols, and those of each length follow the ones before.
-        let mut next = [0u32; BITS as usize + 2]; for &l in &c.lengths { next[l as usize + 1] += 1 } next[1] = 0; let mut first = 0; for x in &mut next[1..=BITS as usize] { first = (first + *x) << 1; *x = first }
-        let code = c.lengths.map(|l| if l == 0 { 0 } else { let x = &mut next[l as usize]; *x += 1; reverse(*x - 1, l.into()) << 8 | u32::from(l) });
-        for k in 0..LANES { let (bits, held, to) = write(&code, &src[k.min(n)..], (self.bits[k], self.held[k]), &mut self.data, self.to[k]); (self.bits[k], self.held[k], self.to[k]) = (bits, held, to) }
+        let made; let code = if let Some(x) = ready { x } else { made = codes(&c.lengths); &made };
+        for k in 0..LANES { let (bits, held, to) = write(code, &src[k.min(n)..], (self.bits[k], self.held[k]), &mut self.data, self.to[k]); (self.bits[k], self.held[k], self.to[k]) = (bits, held, to) }
     }
     /// Completes the lanes and appends them behind their sizes.
     pub fn close(&mut self, out: &mut Vec<u8>) {

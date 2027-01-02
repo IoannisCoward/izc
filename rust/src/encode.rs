@@ -118,7 +118,7 @@ impl Encoder {
         self.known = 0; self.small = self.reach_bits <= 16 && o.dictionary.is_none(); self.block = if o.block != 0 { o.block } else if self.entropy { BLOCK as u32 } else { 1 << 17 }.min(largest(self.reach_bits) as u32);
         let n = size.map_or(self.block, |n| n.min(self.block.into()) as u32); self.sink = Some(Sink::new(self.sink.take(), n, self.entropy, !self.entropy && (fast || self.small), self.small)); self.lane_room = if self.entropy { n as usize / 6 + 64 } else { 0 }; self.writer.open(self.lane_room);
         self.stored = 0; self.fresh = true; self.stale = false; self.checksum = o.checksum; self.check = 0; self.factor = 1; self.position = 0; self.moved = 0; self.left = size;
-        self.books.clear(); if self.entropy { let first = if self.small { Some(&*COMMON) } else { o.dictionary.as_ref().map(|d| &*d.books) }; match first { Some(books) => self.books.extend(books.iter().map(|b| Model { lengths: b.lengths, known: b.longest > 0, ready: b.longest > 0 })), None => self.books.resize(12, Model { lengths: [0; 256], known: false, ready: false }) } }
+        self.books.clear(); if self.entropy { let first = if self.small { Some(&*COMMON) } else { o.dictionary.as_deref() }; match first { Some(d) => self.books.extend(d.books.iter().map(|b| Model { lengths: b.lengths, known: b.longest > 0, ready: b.longest > 0 })), None => self.books.resize(12, Model { lengths: [0; 256], known: false, ready: false }) } }
         self.size_tables(total); if o.level >= 10 { self.begin_parse() }
         self.job = 1 << self.window_bits.max(22); self.overlap = self.job >> if o.level < 5 { 3 } else { 2 }; self.running = false; if o.threads < 2 || size.is_some_and(|n| n <= self.job as u64) { self.job = 0 } self.options.clone_from(o); Ok(())
     }
@@ -214,7 +214,8 @@ impl Encoder {
             again = again && (code.used == 0 || old as f32 + ready <= code.bytes as f32 + fresh); if again { code = Code { lengths: book.lengths, only: 0, used: 2, bytes: old } }
             if code.bytes as f32 + if code.used < 2 { 0. } else if again { ready } else { fresh } + coding * bytes > bytes || (code.used > 1 && !self.writer.fits(p.bytes)) { code.used = 0 }
             if code.used > 1 && !again { *book = Model { lengths: code.lengths, known: true, ready: false } }
-            let n = p.bytes as usize; self.writer.unit(&mut self.coded, &src[from..from + n], &code, again, i + 1 == count); from += n;
+            let ready = if self.small { Some(&*COMMON) } else { self.options.dictionary.as_deref() }.filter(|_| again && book.ready).map(|d| &d.codes[stream]);
+            let n = p.bytes as usize; self.writer.unit(&mut self.coded, &src[from..from + n], &code, ready, again, i + 1 == count); from += n;
         }
     }
     fn planes(&mut self, stream: usize, src: &[u8], width: usize) {

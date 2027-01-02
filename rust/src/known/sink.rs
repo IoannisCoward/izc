@@ -91,7 +91,7 @@ impl Sink {
             let (x, y) = (src[from..][..whole].as_chunks::<16>().0, src[from - back..][..whole].as_chunks::<16>().0); for (to, x) in self.s[at..][..whole].as_chunks_mut().0.iter_mut().zip(x) { *to = *x }
             if c.entropy { for ((to, x), y) in self.s[at + c.subtracted..][..whole].as_chunks_mut::<16>().0.iter_mut().zip(x).zip(y) { *to = std::array::from_fn(|j| x[j].wrapping_sub(y[j])) } } return
         }
-        for at in [at, at + c.subtracted] { self.s[at..][..n].copy_from_slice(&src[from..][..n]) }
+        self.s[at..][..n].copy_from_slice(&src[from..][..n]); if c.entropy { self.s[at + c.subtracted..][..n].copy_from_slice(&src[from..][..n]) }
         if command && c.entropy { for p in from.max(back)..from + n { self.s[at + c.subtracted + p - from] = src[p].wrapping_sub(src[p - back]) } }
     }
     /// The commands for literals that are there, and for as much of a match as the block has room for.

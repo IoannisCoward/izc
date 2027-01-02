@@ -1,8 +1,8 @@
 //! Matchers for all levels but the highest: tables of recent positions, and which match to take.
-use crate::{known::{rows::{Look, Row, Rows}, sink::nearer, table, view}, encode::{Encoder, FRESH, STALE, Source}, least, tables::Far, wide::tiers};
+use crate::{known::{Slots, rows::{Look, Row, Rows}, sink::nearer, table, view}, encode::{Encoder, FRESH, STALE, Source}, least, tables::Far, wide::tiers};
 
 #[derive(Clone, Default)]
-pub(crate) struct Tables { pub rows: Vec<Row>, pub slots: Vec<u32>, pub recent: Vec<u32>, pub recent_bits: u32, pub links: Vec<u32>, pub far: Vec<Far> }
+pub(crate) struct Tables { pub rows: Vec<Row>, pub slots: Slots, pub recent: Vec<u32>, pub recent_bits: u32, pub links: Vec<u32>, pub far: Vec<Far> }
 pub(crate) const AHEAD: usize = 32;
 
 #[inline(always)]
@@ -41,8 +41,8 @@ fn greedy<const PREFIX: u32, const SKIP: u32, const LOOKS: u32, const STRIDE: u3
                         let (mut rivals, mut i, mut q, mut look) = (next_slot, g, next.pos(), 1);
                         loop {
                             // One compare that ends past the current match rejects most rivals.
-                            let held = length; let end = v.end(q, held);
-                            for k in 0..WAYS { let way = rivals[k]; if v.end(way, held) == end && in_reach(q.get().wrapping_sub(way.get()), least, window) { let l = v.extension(q, way, n); if l > length + 1 { t.push(i, rivals, q); p = q; from = way; length = l } } }
+                            let held = length; let end = v.tail(q, held);
+                            for k in 0..WAYS { let way = rivals[k]; if v.tail(way, held) == end && in_reach(q.get().wrapping_sub(way.get()), least, window) { let l = v.extension(q, way, n); if l > length + 1 { t.push(i, rivals, q); p = q; from = way; length = l } } }
                             if look == LOOKS { break } let Some(more) = v.at(q.get() + 1) else { break }; look += 1; q = more; i = t.slot(v.load64(q) << unused); rivals = t.get(i);
                         }
                     }
@@ -116,7 +116,7 @@ fn lazy<const LOOKS: usize, const STRIDE: u32, const ENOUGH: u32, const NEARBY: 
         let (mut skip, mut look) = (0, 1); while look <= skip + LOOKS as u32 && best.length < ENOUGH { let Some(p) = first.ahead(look, v.last()) else { break }; let other = search!(p); if other.bits > best.bits + (look - skip) as i32 * patience { best = other; skip = look } look += 1 }
         let Choice { offset, mut length, .. } = best; let mut start = pos + skip; let next = start + length; while start > anchor && start > offset && src[start as usize - 1] == src[(start - 1 - offset) as usize] { start -= 1; length += 1 }
         write!(v.at(start).unwrap(), start - anchor, length, offset);
-        let stop = v.up_to(next - 1); let mut p = first.ahead(look, stop); while let Some(q) = p { ahead!(q); let (row, at) = rows.row(v.load64(q), SIDES == 2 && q.get() % 2 != 0); row.store(at, q.get() as usize + moved, least); if NEARBY { note!(q) } p = q.ahead(STRIDE, stop) }
+        let mut p = pos + look; while p < next { let Some(q) = v.at(p) else { break }; ahead!(q); let (row, at) = rows.row(v.load64(q), SIDES == 2 && q.get() % 2 != 0); row.store(at, q.get() as usize + moved, least); if NEARBY { note!(q) } p += STRIDE }
         pos = next; anchor = next;
     }
     e.tables = tables; e.sink = Some(out); anchor as usize

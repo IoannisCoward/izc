@@ -130,13 +130,13 @@ impl Decoder {
                 if step.done { return Ok((read, out)) } if n == 0 { return Err(Error::Truncated) }
             }
         }
-        let end = f.size.map_or(dst.len(), |n| n as usize); let dst = &mut dst[..end]; let mut state = State::new(f.window, 0); let mut check = 0; self.own = 0;
+        let end = f.size.map_or(dst.len(), |n| n as usize); let dst = &mut dst[..end]; let mut state = State::new(f.window, 0); let (mut check, mut b) = (0, Block::default()); self.own = 0;
         while f.size.is_none() || state.out < end {
             let begin = state.out;
-            match from.block(f.size.map(|_| (end - begin) as u64), f.window)? {
+            match from.block(f.size.map(|_| (end - begin) as u64), f.window, &mut b)? {
                 Next::End => break,
                 Next::Restart => { state.repeats = [CODES; 2]; self.own = 0 }
-                Next::Block(b) => {
+                Next::Block => {
                     if b.bytes > end - begin { return Err(Error::Capacity) }
                     let whole = from.0; from.take(b.payload)?; self.block(&f, &b, whole, dst, &mut state)?; if f.checksum { check = hash::check(check, &dst[begin..state.out]) }
                 }
@@ -183,10 +183,10 @@ impl Decoder {
     fn header(&mut self, from: &mut Input) -> Result<(), Error> {
         match self.stage {
             Stage::Check => { if from.word()? != (self.check >> 32) as u32 { return Err(Error::Checksum) } self.stage = Stage::Done }
-            Stage::Block => match from.block(self.left, self.frame.window)? {
+            Stage::Block => match from.block(self.left, self.frame.window, &mut self.next)? {
                 Next::End => self.stage = self.last(),
                 Next::Restart => { self.state.repeats = [CODES; 2]; self.own = 0 }
-                Next::Block(b) => { self.next = b; self.stage = Stage::Payload }
+                Next::Block => self.stage = Stage::Payload,
             },
             _ => {
                 let f = from.frame()?; self.frame = f; if f.window == 0 { self.left = Some(f.skip.into()); self.stage = Stage::Skipped; return Ok(()) }
@@ -223,16 +223,16 @@ impl Decoder {
                 let r = self.commands(f, b, &copy, out, state); self.padded = copy; return r;
             }
             let mut take = |n: usize| { let at = b.payload - from.0.len(); from.take(n)?; Ok(&whole[at..]) };
-            let bytes = n.div_ceil(4); let classes = Classes::new(&take(bytes)?[..bytes], n)?; let [.., c, f] = classes.count; let (fars, nears) = (take(f * (near + 1))?, take(c * near)?);
+            let bytes = n.div_ceil(4); let classes = Classes::new(&take(bytes)?[..bytes], n).ok_or(Error::Corrupt)?; let [.., c, f] = classes.count; let (fars, nears) = (take(f * (near + 1))?, take(c * near)?);
             let plain = take(0)?; let size = from.0.len().checked_sub(n).ok_or(Error::Corrupt)?; let fields = Fields::packed(&plain[size..size + n], b.layout);
             literals = fields.literals; if literals > size || size + fields.matched != b.bytes { return Err(Error::Corrupt) }
             stored = &plain[..size]; streams = Streams::new(small, classes, fields, nears, fars, plain);
         } else {
-            let first = if small { Some(&*COMMON) } else if f.dictionary != 0 { self.dictionary.as_ref().map(|d| &*d.books) } else { None };
+            let first = if small { Some(&*COMMON.books) } else if f.dictionary != 0 { self.dictionary.as_ref().map(|d| &*d.books) } else { None };
             // Kernels read what is in `keep`; the rest is merged into it, and its memory used again.
             for (pool, size) in [(&mut self.keep, n.div_ceil(4) + 5 * n + b.bytes), (&mut self.spare, 3 * n)] { let size = size + 5 * huffman::SLACK; if pool.len() < size { pool.resize(size, 0) } }
             let lanes = Lanes::open(&mut from, whole, &mut self.padded)?; let mut u = Units { from, lanes, books: &mut self.books, own: &mut self.own, first }; let mut keep = &mut self.keep[..];
-            let bytes = n.div_ceil(4); let order = u.stream(0, &mut keep, bytes)?; let classes = Classes::new(&order[..bytes], n)?; let count = classes.count; let [.., c, f] = count;
+            let bytes = n.div_ceil(4); let order = u.stream(0, &mut keep, bytes)?; let classes = Classes::new(&order[..bytes], n).ok_or(Error::Corrupt)?; let count = classes.count; let [.., c, f] = count;
             let fields = {
                 let mut spare = &mut self.spare[..]; let mut tokens = [&[][..]; 4]; for k in 0..4 { tokens[k] = u.stream(1 + k, &mut spare, count[k])? }
                 let merged = room(&mut spare, n); merge(n, order, tokens, merged); Fields::unpacked(&merged[..n], room(&mut keep, 2 * n), b.layout)

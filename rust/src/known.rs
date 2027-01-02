@@ -3,7 +3,7 @@
 //! can make one. With `fast`, this is all of the encoder's unsafe code; without, and in tests, the same accesses are checked.
 #![cfg_attr(feature = "fast", allow(unsafe_code))]
 use crate::{hash::P1, wide::{prefetch, prefix32}};
-use std::marker::PhantomData;
+use std::{marker::PhantomData, ops::Range};
 #[cfg(kani)]
 mod proofs;
 pub(crate) mod rows;
@@ -75,7 +75,7 @@ impl<'a, 'id, const AFTER: usize> Tie<'a, 'id, AFTER> {
 macro_rules! view { ($v:ident: $after:literal = $src:expr, $last:expr) => { let mut seal = $crate::known::Seal::new(); let tie = $crate::known::Tie::<$after>::new(&mut seal, $src, $last); let $v = tie.view(); } }
 pub(crate) use view;
 
-/// A position of a view's input, no later than its last.
+/// A position of a view's input with as many bytes behind it, usually no later than the last.
 #[derive(Clone, Copy)]
 pub(crate) struct At<'id>(u32, Brand<'id>);
 impl<'id> At<'id> {
@@ -90,6 +90,7 @@ pub(crate) struct Here<'id> { at: At<'id>, least: u32, span: u32, tail: u32, end
 #[derive(Clone, Copy)]
 pub(crate) struct View<'a, 'id, const AFTER: usize> { src: &'a [u8], last: At<'id> }
 impl<'id, const AFTER: usize> View<'_, 'id, AFTER> {
+    #[inline(always)] fn end(&self) -> u32 { (self.src.len() - AFTER).min(FURTHEST as usize) as u32 }
     #[inline(always)] pub fn last(&self) -> At<'id> { self.last }
     #[inline(always)] pub fn at(&self, p: u32) -> Option<At<'id>> { if p <= self.last.0 { Some(At(p, PhantomData)) } else { None } }
     #[inline(always)] pub fn up_to(&self, p: u32) -> At<'id> { At(p.min(self.last.0), PhantomData) }
@@ -100,7 +101,7 @@ impl<'id, const AFTER: usize> View<'_, 'id, AFTER> {
     #[inline(always)] pub fn load32(&self, p: At<'id>) -> u32 { load32(self.src, 0, p.0) }
     #[inline(always)] pub fn load64(&self, p: At<'id>) -> u64 { load64(self.src, p.0 as usize) }
     /// The last four of the first `length` bytes at p and two more.
-    #[inline(always)] pub fn end(&self, p: At<'id>, length: u32) -> u32 { const { assert!(AFTER >= 42) } load32(self.src, length.clamp(2, 40) as usize - 2, p.0) }
+    #[inline(always)] pub fn tail(&self, p: At<'id>, length: u32) -> u32 { const { assert!(AFTER >= 42) } load32(self.src, length.clamp(2, 40) as usize - 2, p.0) }
     /// Of the literals right before p, 16 from the kth on, or what is behind them.
     #[inline(always)] fn before16(&self, p: At<'id>, count: u32, k: u32) -> [u8; 16] { bytes(self.src, (p.0 - count + k) as usize) }
     /// How many bytes are equal at p and q: of 32, up to n, and up to position n for lengths that vary from call to call.
@@ -128,6 +129,16 @@ fn most(slots: &[u32]) -> u32 {
     #[cfg_attr(kani, kani::loop_invariant(i <= slots.len() && proofs::covers(slots, i, x)))]
     while i < slots.len() { x = x.max(slots[i]); i += 1 } x
 }
+/// What a table keeps from one call to the next: positions of which none is beyond `most`, so that only what others wrote has to be looked through.
+#[derive(Clone, Default)]
+pub(crate) struct Slots { all: Vec<u32>, most: u32 }
+impl std::ops::Deref for Slots { type Target = [u32]; fn deref(&self) -> &[u32] { &self.all } }
+impl Slots {
+    pub fn size(&mut self, n: usize) { self.all.resize(n, 0) }
+    pub fn fill(&mut self, x: u32) { self.all.fill(x); self.most = x }
+    pub fn copy(&mut self, from: &Self, at: Range<usize>) { self.all[at.clone()].copy_from_slice(&from.all[at]); self.most = self.most.max(from.most) }
+    pub fn change(&mut self) -> &mut [u32] { self.most = u32::MAX; &mut self.all }
+}
 /// Which slot of its own table, and no other.
 #[derive(Clone, Copy)]
 pub(crate) struct Slot<'own>(usize, Brand<'own>);
@@ -137,9 +148,9 @@ pub(crate) struct Table<'t, 'id, 'own, const WAYS: usize> { slots: &'t mut [[u32
 impl<const WAYS: usize> Drop for Table<'_, '_, '_, WAYS> { #[inline(always)] fn drop(&mut self) {} }
 impl<'t, 'id, 'own, const WAYS: usize> Table<'t, 'id, 'own, WAYS> {
     #[inline(always)]
-    pub fn new<const AFTER: usize>(own: &'own mut Seal<'own>, v: &View<'_, 'id, AFTER>, slots: &'t mut [u32]) -> Self {
-        let bits = (slots.len() / WAYS).trailing_zeros(); must!(bits > 0 && bits < 32 && slots.len() == WAYS << bits && most(slots) <= v.last.0);
-        Table { slots: slots.as_chunks_mut().0, shift: 64 - bits, brand: PhantomData, own }
+    pub fn new<const AFTER: usize>(own: &'own mut Seal<'own>, v: &View<'_, 'id, AFTER>, slots: &'t mut Slots) -> Self {
+        let (bits, end) = ((slots.len() / WAYS).trailing_zeros(), v.end()); must!(bits > 0 && bits < 32 && slots.len() == WAYS << bits && (slots.most <= end || most(slots) <= end));
+        slots.most = end; Table { slots: slots.all.as_chunks_mut().0, shift: 64 - bits, brand: PhantomData, own }
     }
     #[inline(always)] pub fn slot(&self, key: u64) -> Slot<'own> { Slot((key.wrapping_mul(P1) >> self.shift) as usize, PhantomData) }
     #[inline(always)] pub fn get(&self, i: Slot<'own>) -> [At<'id>; WAYS] { known(self.slots, i.0).map(|p| At(p, PhantomData)) }

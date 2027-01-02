@@ -964,18 +964,20 @@ static uint32_t izc_nibble(izc_nibbles* n) {
 }
 typedef struct { uint16_t bits, length; } izc_symbol;
 typedef struct { uint8_t lengths[256]; uint32_t longest; const uint16_t* table; const izc_symbol* symbols; } izc_codebook;  // A stream's last code, if its longest has any bits, and what a dictionary has ready for it.
+// Runs are short, and calls for lengths that nobody can predict are slow.
 static izc_error izc_read_lengths(izc_input* in, izc_codebook* book) {
-    izc_nibbles n = {in, 0, false, false}; uint32_t slots = 0; uint8_t* const lengths = book->lengths; book->longest = 0; book->table = NULL; book->symbols = NULL;
-    for (uint32_t s = 0; s < 256;) {
+    izc_nibbles n = {in, 0, false, false}; uint32_t slots = 0, last = 0; uint8_t lengths[256 + 16]; book->longest = 0; book->table = NULL; book->symbols = NULL;
+    for (uint32_t s = 0, end; s < 256; s = end) {
         uint32_t x = izc_nibble(&n), run = 1;
         if (x == 12) run = 3 + izc_nibble(&n), x = 0;
         else if (x == 13) run = 19 + izc_nibble(&n), run += izc_nibble(&n) << 4, x = 0;
-        else if (x == 14 && s) run = 4 + izc_nibble(&n), x = lengths[s - 1];
+        else if (x == 14 && s) run = 4 + izc_nibble(&n), x = last;
         if (n.short_ || x > IZC_BITS || run > 256 - s) return IZC_CORRUPT;
         if (x > book->longest) book->longest = x;
         if (x) slots += run << (IZC_BITS - x);
-        memset(lengths + s, (int)x, run); s += run;
+        for (end = s + run, last = x; s < end; s += 16) memset(lengths + s, (int)x, 16);
     }
+    memcpy(book->lengths, lengths, 256);
     return slots == 1u << IZC_BITS ? IZC_OK : IZC_CORRUPT;
 }
 
@@ -1482,11 +1484,21 @@ IZC_INLINE float izc_log2(float x) {
     uint32_t i; float m; memcpy(&i, &x, 4); const float exponent = (float)((int32_t)(i >> 23) - 127); i = (i & 0x7fffff) | 0x3f800000; memcpy(&m, &i, 4);
     return exponent + (m - 1) * (1 + (m - 2) * (-0.577251f + 0.156386f * m));
 }
-static void izc_price_part(izc_part* p, float coding) {
+IZC_INLINE void izc_price_any(izc_part* p, float coding) {
     float bits[16] = {0}, used[16] = {0}, sum = 0, symbols = 0; const float bytes = (float)p->bytes, total = izc_log2(bytes);
     for (uint32_t s = 0; s < 256; s += 16) for (uint32_t k = 0; k < 16; ++k) { const float c = (float)p->count[s + k]; bits[k] += c * (total - izc_log2(c + 1e-9f)); used[k] += c > 0 ? 1.f : 0.f; }
     for (uint32_t k = 0; k < 16; ++k) sum += bits[k], symbols += used[k];
     const float coded = sum / 8 + coding * bytes, tabled = coded + 240 + symbols * .6f; p->least = sum / 8; p->symbols = symbols; p->cost = bytes < tabled ? bytes : tabled;
+}
+#if IZC_X86
+IZC_FLATTEN IZC_WITH_AVX2 static void izc_price_avx2(izc_part* p, float coding) { izc_price_any(p, coding); }
+IZC_FLATTEN IZC_WITH_AVX512 static void izc_price_avx512(izc_part* p, float coding) { izc_price_any(p, coding); }
+#endif
+static void izc_price_part(const izc_encoder* e, izc_part* p) {
+#if IZC_X86
+    if (e->cpu) { (e->cpu == 2 ? izc_price_avx512 : izc_price_avx2)(p, e->coding); return; }
+#endif
+    izc_price_any(p, e->coding);
 }
 static void izc_count(izc_part* part, const uint8_t* p, uint32_t n) {
     const uint8_t* const e = p + n; uint32_t more[3][256] = {{0}};
@@ -1495,20 +1507,20 @@ static void izc_count(izc_part* part, const uint8_t* p, uint32_t n) {
     for (uint32_t s = 0; s < 256; ++s) part->count[s] += more[0][s] + more[1][s] + more[2][s];
     part->bytes += n;
 }
-static void izc_join(izc_part* a, const izc_part* b, float coding) { for (uint32_t s = 0; s < 256; ++s) a->count[s] += b->count[s]; a->bytes += b->bytes; izc_price_part(a, coding); }
+static void izc_join(const izc_encoder* e, izc_part* a, const izc_part* b) { for (uint32_t s = 0; s < 256; ++s) a->count[s] += b->count[s]; a->bytes += b->bytes; izc_price_part(e, a); }
 
 // Partitions a stream greedily: starts from a grid and merges neighbours while one table is cheaper than two.
 static void izc_units(izc_encoder* e, uint32_t stream, const uint8_t* src, uint32_t n) {
     izc_codebook* const book = e->books + stream;
     izc_part* const parts = (izc_part*)e->parts.data; uint16_t order[IZC_PARTS]; float gain[IZC_PARTS]; uint32_t m = 0; if (!n) return;
     IZC_ASSERT((n - 1) / e->grid < IZC_PARTS && (n - 1) / e->grid < e->parts.size / sizeof *parts);
-    for (uint32_t i = 0; i < n; i += e->grid, ++m) { memset(parts + m, 0, sizeof *parts); izc_count(parts + m, src + i, (uint32_t)izc_min(n - i, e->grid)); izc_price_part(parts + m, e->coding); order[m] = (uint16_t)m; }
-#define IZC_GAIN(i) do { izc_part both = parts[order[i]]; const izc_part* right = parts + order[(i) + 1]; izc_join(&both, right, e->coding); gain[i] = parts[order[i]].cost + right->cost - both.cost; } while (0)
+    for (uint32_t i = 0; i < n; i += e->grid, ++m) { memset(parts + m, 0, sizeof *parts); izc_count(parts + m, src + i, (uint32_t)izc_min(n - i, e->grid)); izc_price_part(e, parts + m); order[m] = (uint16_t)m; }
+#define IZC_GAIN(i) do { izc_part both = parts[order[i]]; const izc_part* right = parts + order[(i) + 1]; izc_join(e, &both, right); gain[i] = parts[order[i]].cost + right->cost - both.cost; } while (0)
     for (uint32_t i = 0; i + 1 < m; ++i) IZC_GAIN(i);
     while (m > 1) {
         uint32_t at = 0; for (uint32_t i = 1; i + 1 < m; ++i) if (gain[i] >= gain[at]) at = i;
         if (gain[at] < 0) break;
-        izc_join(parts + order[at], parts + order[at + 1], e->coding); --m; memmove(order + at + 1, order + at + 2, (m - at - 1) * sizeof *order); memmove(gain + at, gain + at + 1, (m - at) * sizeof *gain);
+        izc_join(e, parts + order[at], parts + order[at + 1]); --m; memmove(order + at + 1, order + at + 2, (m - at - 1) * sizeof *order); memmove(gain + at, gain + at + 1, (m - at) * sizeof *gain);
         if (at) IZC_GAIN(at - 1);
         if (at + 1 < m) IZC_GAIN(at);
     }
@@ -1566,7 +1578,7 @@ static void izc_flush(izc_encoder* e) {
         }
         e->coded = e->payload.data; izc_open_writer(&e->writer, e->payload.data + e->payload.size - IZC_LANES * e->lane_room, e->lane_room); memcpy(e->books + IZC_STREAMS, e->books, IZC_STREAMS * sizeof *e->books); izc_units(e, 0, b->classes, classes); for (uint32_t k = 0; k < 4; ++k) izc_units(e, 1 + k, b->tokens[k], (uint32_t)(c->tokens[k] - b->tokens[k]));
         // An eighth of the literals shows whether differences are cheaper.
-        izc_part sample[2]; memset(sample, 0, sizeof sample); for (uint32_t k = 0; k < 2; ++k) { for (uint32_t i = 0; i < plain; i += 4096) izc_count(sample + k, b->literals + k * b->subtracted + i, (uint32_t)izc_min(plain - i, 512)); izc_price_part(sample + k, e->coding); }
+        izc_part sample[2]; memset(sample, 0, sizeof sample); for (uint32_t k = 0; k < 2; ++k) { for (uint32_t i = 0; i < plain; i += 4096) izc_count(sample + k, b->literals + k * b->subtracted + i, (uint32_t)izc_min(plain - i, 512)); izc_price_part(e, sample + k); }
         subtract = sample[1].cost < sample[0].cost; izc_units(e, subtract ? 11 : 5, b->literals + (subtract ? b->subtracted : 0), plain);
         izc_planes(e, 6, b->fars, fars, 1 + IZC_NEAR_BYTES(c->tiny)); izc_planes(e, 9, b->nears, nears, IZC_NEAR_BYTES(c->tiny)); lanes = e->coded; e->coded = izc_close_writer(&e->writer, lanes); size = (uint32_t)(e->coded - e->payload.data);
     }
@@ -1581,7 +1593,8 @@ static void izc_flush(izc_encoder* e) {
 // Literals of a command, or those that end a block and stay as they are.
 static void izc_append(izc_encoder* e, const uint8_t* src, uint32_t n, bool command) {
     izc_cursor* const c = &e->at; const uint32_t back = (uint32_t)izc_max(c->repeat[0], 16); if (command && (size_t)(src - e->start) >= back && (size_t)(e->last - src) >= (size_t)n + 16) { izc_copy_literals(c, src, n); return; }
-    if (n) memcpy(c->literals, src, n), memcpy(c->literals + c->subtracted, src, n);
+    if (n) memcpy(c->literals, src, n);
+    if (n && c->entropy) memcpy(c->literals + c->subtracted, src, n);
     if (command && c->entropy) for (uint32_t k = 0; k < n; ++k) if ((size_t)(src + k - e->start) >= back) c->literals[c->subtracted + k] = (uint8_t)(src[k] - *(src + k - back));
     c->literals += n;
 }
@@ -1658,7 +1671,7 @@ enum { IZC_FRESH = 64, IZC_STALE = 1 << 20 };
 typedef struct { const uint8_t* src; uint32_t *slots, shift, unused, ways; } izc_direct;
 typedef struct { uint64_t low, high; } izc_slot;
 #define IZC_WAY(s, k) ((uint32_t)(((k) < 2 ? (s).low : (s).high) >> 32 * ((k) % 2)))
-IZC_INLINE uint64_t izc_direct_hash(const izc_direct* t, uint64_t key) { return (key << t->unused) * 0x9e3779b185ebca87u >> t->shift; }
+IZC_INLINE uint64_t izc_direct_hash(const izc_direct* t, uint64_t key) { return key * (0x9e3779b185ebca87u << t->unused) >> t->shift; }  // A shift of the constant is free.
 IZC_INLINE izc_slot izc_direct_get(const izc_direct* t, uint64_t h) {
     izc_slot s = {0, 0}; if (t->ways == 1) s.low = t->slots[h]; else memcpy(&s.low, t->slots + t->ways * h, 8);
     if (t->ways == 4) memcpy(&s.high, t->slots + 4 * h + 2, 8);
@@ -1747,10 +1760,10 @@ IZC_INLINE izc_place izc_find_row(izc_row* rows, uint32_t bits, const uint8_t* p
     const uint64_t key = izc_load64(p), h = (key << 24) * 0x9e3779b185ebca87u; const izc_place at = {rows + (h >> (64 - bits) ^ side), (uint8_t)(h >> (56 - bits)), (uint8_t)((uint32_t)(key >> 40 & 0xffff) * 0x9e3779b1u >> 24)}; return at;
 }
 IZC_INLINE void izc_row_store(izc_place at, uint32_t p, uint32_t least) {
-    // An equal prefix too close to copy from would only displace a usable one. Selects: tags are unpredictable.
-    izc_row* const r = at.row; const uint32_t newest = r->newest, old = r->position[newest], then = newest ? newest - 1 : IZC_ROW - 1;
-    const bool close = (r->tag[newest] == at.tag) & (((p - old) & 0xffffff) < least); const uint32_t to = close ? newest : then;
-    r->newest = to; r->position[to] = close ? old : (p & 0xffffff) | (uint32_t)at.next << 24; r->tag[to] = at.tag;
+    // An equal prefix too close to copy from would only displace a usable one. Distance first: unlike tags it is predictable, and a select
+    // would make each store to a row wait for the one before.
+    izc_row* const r = at.row; const uint32_t newest = r->newest, to = newest ? newest - 1 : IZC_ROW - 1; if (((p - r->position[newest]) & 0xffffff) < least && r->tag[newest] == at.tag) return;
+    r->newest = to; r->position[to] = (p & 0xffffff) | (uint32_t)at.next << 24; r->tag[to] = at.tag;
 }
 #if IZC_X86
 IZC_WITH_AVX512 static inline uint32_t izc_row_find_avx512(izc_place at, uint32_t p, uint32_t found[16]) {
@@ -1904,21 +1917,23 @@ static void izc_collect_trees(izc_encoder* e, const uint8_t* src, uint32_t from,
 #undef IZC_LAUNCH
 }
 // Lists the nearest and the longest match in the rows. Probes a batch, whose candidates arrive in the cache meanwhile, then compares.
+// It selects with masks, as GCC would make branches of anything else, and mispredict them.
 IZC_INLINE void izc_collect_rows(izc_encoder* e, const uint8_t* src, uint32_t from, uint32_t to, uint32_t n, uint32_t* skip, bool avx512) {
     izc_row* const rows = (izc_row*)izc_aligned(e->table.data); izc_found* const matches = (izc_found*)e->matches.data; uint32_t total = 0; const uint32_t least = IZC_LEAST(e->tiny);
     for (uint32_t end, p = (uint32_t)izc_max(from, least); p < to && p + 48 <= n; p = end) {
         uint32_t found[IZC_ROWS_AHEAD][16] = {{0}}, count[IZC_ROWS_AHEAD]; end = (uint32_t)izc_min(izc_min(p + IZC_ROWS_AHEAD, to), n - 32);
         for (uint32_t q = p; q < end; ++q) {
             IZC_PREFETCH(izc_find_row(rows, e->hash_bits, src + izc_min(q + IZC_ROWS_AHEAD, n - 9), 0).row); const izc_place at = izc_find_row(rows, e->hash_bits, src + q, 0); uint32_t* const f = found[q - p];
-            if (q >= *skip) { count[q - p] = izc_row_find(at, q, f, avx512); for (uint32_t k = 0; k < 16; ++k) f[k] = f[k] <= e->window ? f[k] : 0; for (uint32_t k = 0; k < 4; ++k) IZC_PREFETCH(src + q - f[k]), IZC_PREFETCH(src + q - f[k] + 31); }
+            if (q >= *skip) { count[q - p] = izc_row_find(at, q, f, avx512); for (uint32_t k = 0; k < 16; ++k) f[k] &= (uint32_t)(f[k] > e->window) - 1; for (uint32_t k = 0; k < 4; ++k) IZC_PREFETCH(src + q - f[k]), IZC_PREFETCH(src + q - f[k] + 31); }
             izc_row_store(at, q, least);
         }
         for (uint32_t q = p; q < end; ++q) {
             if (q < *skip) continue;
             const uint32_t *const f = found[q - p], c = count[q - p]; izc_found nearest = {0, 0}, best = {0, 0};
             for (uint32_t k = 0; k < 4 || k < c; ++k) {
-                uint32_t length = izc_prefix32(src + q, src + q - f[k]); length = ((length >= 4) & izc_in_reach(f[k], least, e->window)) ? length : 0;
-                nearest.offset = nearest.length ? nearest.offset : f[k]; nearest.length = nearest.length ? nearest.length : length; best.offset = length > best.length ? f[k] : best.offset; best.length = length > best.length ? length : best.length;
+                uint32_t length = izc_prefix32(src + q, src + q - f[k]); length &= (uint32_t)!((length >= 4) & izc_in_reach(f[k], least, e->window)) - 1;
+                const uint32_t first = (uint32_t)(nearest.length > 0) - 1, longer = (uint32_t)(length <= best.length) - 1;
+                nearest.offset ^= (nearest.offset ^ f[k]) & first; nearest.length |= length & first; best.offset ^= (best.offset ^ f[k]) & longer; best.length ^= (best.length ^ length) & longer;
             }
             if (!IZC_LIKELY(best.length < 32)) for (uint32_t k = 0; k < c; ++k) { if (!izc_in_reach(f[k], least, e->window)) continue; const uint32_t length = izc_prefix(src + q, src + q - f[k], (uint32_t)izc_min(n - q, IZC_LONGEST)); if (length > best.length) best.length = length, best.offset = f[k]; }
             izc_list* const list = e->lists + (q - from); list->begin = total; matches[total] = nearest; total += nearest.offset != best.offset; matches[total] = best; list->end = total += best.length > 0;

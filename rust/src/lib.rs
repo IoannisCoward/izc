@@ -55,7 +55,7 @@ pub struct Info { pub size: Option<u64>, pub window: u32, pub dictionary: u32, p
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Block { pub mode: u32, pub bytes: usize, pub payload: usize, pub commands: usize, pub distance: usize, pub layout: u32 }
-pub(crate) enum Next { Block(Block), Restart, End }
+pub(crate) enum Next { Block, Restart, End }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Input<'a>(pub &'a [u8]);
@@ -84,12 +84,13 @@ impl<'a> Input<'a> {
     }
     /// `left` is what the frame still needs, if it says.
     #[inline(always)]  // The caller would wait for the parts of its result.
-    pub fn block(&mut self, left: Option<u64>, window: u32) -> Result<Next, Error> {
+    // Not by value: an error would share its bytes with a field, which was then written in parts, and read only once all stores before it are done.
+    pub fn block(&mut self, left: Option<u64>, window: u32, b: &mut Block) -> Result<Next, Error> {
         let x = self.varint()?; if x == 0 && left.is_none() { return Ok(Next::End) }
         if x == 1 { return Ok(Next::Restart) }
         if x == 2 || x == 3 { return Err(Error::Newer) }
         let bytes = x >> 2; if bytes == 0 || bytes > left.unwrap_or(u64::MAX) || bytes > largest(window) as u64 { return Err(Error::Corrupt) }
-        let mut b = Block { mode: x as u32 & 3, bytes: bytes as usize, payload: 0, commands: 0, distance: 0, layout: 0 };
+        *b = Block { mode: x as u32 & 3, bytes: bytes as usize, payload: 0, commands: 0, distance: 0, layout: 0 };
         match b.mode {
             RAW => b.payload = b.bytes,
             REPEAT => { let d = self.varint()?; if d == 0 || d > 1 << window { return Err(Error::Corrupt) } b.distance = d as usize }
@@ -98,7 +99,7 @@ impl<'a> Input<'a> {
                 b.payload = y as usize; b.commands = z as usize / 2; b.layout = 2 * (b.mode - LZ) + (z as u32 & 1);
             }
         }
-        Ok(Next::Block(b))
+        Ok(Next::Block)
     }
 }
 // No block is larger than the history or, where that is short, 2^17 bytes.

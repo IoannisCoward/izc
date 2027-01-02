@@ -1,7 +1,6 @@
 //! Recent positions by five-byte prefix, for levels 5 to 10.
 use super::{known, known_mut, must};
 use crate::{hash::P1, wide::{equal16, prefetch}};
-use std::hint::select_unpredictable;
 #[cfg(kani)]
 mod proofs;
 
@@ -32,9 +31,10 @@ impl Row {
     #[cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), feature = "fast"))] #[inline(always)] fn bits(self) -> [u32; 16] { unsafe { std::mem::transmute(self) } }
     #[inline(always)]
     pub fn store(&mut self, at: Place, p: usize, least: u32) {
-        // An equal prefix too close to copy from would only displace a usable one. Selects: tags are unpredictable.
-        let (p, newest) = (p as u32, self.newest); let old = *known(&self.position, newest as usize); let then = if newest > 0 { newest - 1 } else { 11 }; let close = (*known(&self.tag, newest as usize) == at.tag) & (p.wrapping_sub(old) & 0xffffff < least);
-        let to = select_unpredictable(close, newest, then); self.newest = to; *known_mut(&mut self.position, to as usize) = select_unpredictable(close, old, p & 0xffffff | u32::from(at.next) << 24); *known_mut(&mut self.tag, to as usize) = at.tag;
+        // An equal prefix too close to copy from would only displace a usable one. Distance first: unlike tags it is predictable, and a select
+        // would make each store to a row wait for the one before.
+        let (p, newest) = (p as u32, self.newest as usize); let to = self.newest.checked_sub(1).unwrap_or(11) as usize; if p.wrapping_sub(*known(&self.position, newest)) & 0xffffff < least && *known(&self.tag, newest) == at.tag { return }
+        self.newest = to as u32; *known_mut(&mut self.position, to) = p & 0xffffff | u32::from(at.next) << 24; *known_mut(&mut self.tag, to) = at.tag;
     }
     // For each group of bits set, by age.
     #[inline(always)]

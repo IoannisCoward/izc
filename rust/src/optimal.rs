@@ -67,7 +67,7 @@ impl Counts {
 // covers are not searched, but for the last eight.
 #[inline(never)]
 pub(crate) fn collect_trees(e: &mut Encoder, p: &mut Parse, src: &[u8], from: usize, to: usize, n: usize, skip: &mut usize) {
-    let mut walks = NO_WALKS; let mut t = Forest::new(src, &mut walks, &mut e.tables.slots, &mut e.tables.links, e.window, least(e.small), e.nodes, (from, to, n)); let (mut active, mut total, mut skipper) = (0, 0, 0);
+    let mut walks = NO_WALKS; let mut t = Forest::new(src, &mut walks, e.tables.slots.change(), &mut e.tables.links, e.window, least(e.small), e.nodes, (from, to, n)); let (mut active, mut total, mut skipper) = (0, 0, 0);
     loop {
         while active < WALKS && t.launch(active, skip.saturating_sub(8) as u32) { active += 1 } if active == 0 { return }
         let mut i = 0;

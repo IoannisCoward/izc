@@ -1,12 +1,12 @@
 //! What both sides know beforehand.
 use std::sync::LazyLock;
-use crate::{Error, Input, hash, huffman::Book};
+use crate::{Error, Input, hash, huffman::Book, pack};
 
 pub(crate) const TRAINED: [u8; 4] = *b"IZC]";
 
 /// Any bytes, such as an older version or typical content, or what `train` makes of samples.
 #[derive(Clone)]
-pub struct Dictionary { data: Vec<u8>, content: usize, id: u32, pub(crate) books: Box<[Book; 12]> }
+pub struct Dictionary { data: Vec<u8>, content: usize, id: u32, pub(crate) books: Box<[Book; 12]>, pub(crate) codes: Box<[[u32; 256]; 12]> }
 impl Dictionary {
     pub fn new(data: impl Into<Vec<u8>>) -> Result<Self, Error> {
         let data = data.into(); let (mut books, mut content) = (Box::<[Book; 12]>::default(), 0);
@@ -14,7 +14,7 @@ impl Dictionary {
         if data.len() > 4 && data.starts_with(&TRAINED) {
             let mut from = Input(&data[4..]); for b in books.iter_mut() { if from.0.first() == Some(&255) { from.byte()?; } else { b.read(&mut from)? } } content = data.len() - from.0.len();
         }
-        let id = ((hash::hash(&data) >> 32) as u32).max(1); Ok(Dictionary { data, content, id, books })
+        let id = ((hash::hash(&data) >> 32) as u32).max(1); let codes = Box::new(std::array::from_fn(|k| pack::codes(&books[k].lengths))); Ok(Dictionary { data, content, id, books, codes })
     }
     pub fn id(&self) -> u32 { self.id }
     pub(crate) fn content(&self) -> &[u8] { &self.data[self.content..] }
@@ -22,7 +22,7 @@ impl Dictionary {
 
 // What every small frame starts with, as a trained dictionary without content: tables for classes, for tokens of all classes but one, and for
 // the high bytes of far codes. Too few of these come to pay for tables of their own.
-pub(crate) static COMMON: LazyLock<[Book; 12]> = LazyLock::new(|| *Dictionary::new([&TRAINED, &TABLES[..]].concat()).unwrap().books);
+pub(crate) static COMMON: LazyLock<Dictionary> = LazyLock::new(|| Dictionary::new([&TRAINED, &TABLES[..]].concat()).unwrap());
 const TABLES: [u8; 349] = [
     132, 102, 185, 170, 166, 119, 150, 119, 185, 186, 14, 185, 186, 186, 187, 166, 118, 187, 186, 183, 135, 183, 120, 166, 103, 186, 187, 183, 120,
     183, 103, 185, 185, 14, 186, 126, 186, 94, 185, 186, 14, 186, 185, 14, 186, 94, 186, 187, 106, 122, 168, 171, 107, 107, 119, 139, 183, 62, 186,

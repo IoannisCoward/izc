@@ -14,7 +14,7 @@ impl Encoder {
     // Makes room for the positions of a frame of up to n bytes, dictionary included. Twelve positions to a row.
     pub(crate) fn size_tables(&mut self, n: u64) {
         let n = n.min(1 << 31); let (preset, wide, l) = (&PRESETS[(self.level + 3) as usize], width(n | 512), self.level); let rows = l > 4 && self.nodes == 0; self.hash_bits = preset.hash.min(if rows { wide - 2 } else { wide }); let (slots, t) = (1 << self.hash_bits, &mut self.tables);
-        t.rows.resize(if rows { slots } else { 0 }, Row::default()); t.slots.resize(if rows { 0 } else if l > 4 { slots } else { preset.ways * slots }, 0); t.far.resize(if self.far_bits > 0 { 1 << self.far_bits } else { 0 }, NOWHERE);
+        t.rows.resize(if rows { slots } else { 0 }, Row::default()); t.slots.size(if rows { 0 } else if l > 4 { slots } else { preset.ways * slots }); t.far.resize(if self.far_bits > 0 { 1 << self.far_bits } else { 0 }, NOWHERE);
         t.recent_bits = if l < 10 { 15 } else { wide.min(17) }; let recent = if l >= 10 { self.entropy } else { l >= if self.small { 5 } else { 7 } }; t.recent.resize(if recent { 1 << t.recent_bits } else { 0 }, 0);
         t.links.resize(if self.nodes > 0 { 2 * (n as usize).next_power_of_two().min(1 << self.window_bits.max(16)) } else { 0 }, 0);
     }
@@ -27,9 +27,9 @@ impl Encoder {
         let moved = self.moved as usize; for p in from..to {
             let key = load64(src, p); let short = key as u32;
             if preset.prefix > 0 {
-                let h = ways * ((key << (64 - 8 * preset.prefix)).wrapping_mul(P1) >> (64 - bits)) as usize; let slot = &mut t.slots[h..h + ways]; if restore { slot.copy_from_slice(&kept.slots[h..h + ways]) } else { slot.copy_within(..ways - 1, 1); slot[0] = p as u32 }
+                let h = ways * ((key << (64 - 8 * preset.prefix)).wrapping_mul(P1) >> (64 - bits)) as usize; if restore { t.slots.copy(&kept.slots, h..h + ways) } else { let slot = &mut t.slots.change()[h..h + ways]; slot.copy_within(..ways - 1, 1); slot[0] = p as u32 }
             } else if self.nodes == 0 { let mut rows = Rows::new(&mut t.rows); let side = p % ways != 0; if restore { let i = rows.index(key, side); t.rows[i] = kept.rows[i] } else { let (row, at) = rows.row(key, side); row.store(at, p + moved, 32) } }
-            else if restore { let h = (short.wrapping_mul(2654435761) >> (32 - bits)) as usize; t.slots[h] = kept.slots[h] }
+            else if restore { let h = (short.wrapping_mul(2654435761) >> (32 - bits)) as usize; t.slots.copy(&kept.slots, h..h + 1) }
             if !t.recent.is_empty() { let h = (if self.level < 10 { short } else { short & 0xffffff }.wrapping_mul(2654435761) >> (32 - t.recent_bits)) as usize; t.recent[h] = if restore { kept.recent[h] } else { p as u32 } }
         }
     }
@@ -48,13 +48,13 @@ impl Encoder {
             let (t, k) = (&mut self.tables, &mut self.kept); let (far, links) = (std::mem::take(&mut t.far), std::mem::take(&mut t.links)); k.clone_from(t); k.links.extend(&links[..links.len().min(2 * n)]); (t.far, t.links) = (far, links); self.primed = Some(key); return
         }
         let t = &self.tables; if self.used < (size_of_val(&t.rows[..]) + 4 * (t.slots.len() + t.recent.len())) / 64 { self.visit(src, n.saturating_sub(32), n + self.used, true) }
-        else { let (t, k) = (&mut self.tables, &self.kept); t.rows.copy_from_slice(&k.rows); t.slots.copy_from_slice(&k.slots); t.recent.copy_from_slice(&k.recent) }
+        else { let (t, k) = (&mut self.tables, &self.kept); t.rows.copy_from_slice(&k.rows); t.slots.copy(&k.slots, 0..k.slots.len()); t.recent.copy_from_slice(&k.recent) }
         let links = &self.kept.links; self.tables.links[..links.len()].copy_from_slice(links);
     }
     /// Lowers all positions, by a multiple of what the trees remember. Those that end up nowhere are out of reach. Rows count on instead.
     pub(crate) fn lower(&mut self, by: u32) {
         let Tables { slots, recent, links, far, .. } = &mut self.tables; let node = |p: &mut u32| *p = if *p < by || *p == NO_NODE { NO_NODE } else { *p - by }; self.moved = self.moved.wrapping_add(by);
-        if self.nodes > 0 { slots.iter_mut().chain(links).for_each(node) } else { for p in slots { *p = p.saturating_sub(by) } } for p in recent { *p = p.saturating_sub(by) }
+        if self.nodes > 0 { slots.change().iter_mut().chain(links).for_each(node) } else { for p in slots.change() { *p = p.saturating_sub(by) } } for p in recent { *p = p.saturating_sub(by) }
         // What is a dictionary's keeps its slot.
         for f in far { f.at = if f.at == u32::MAX { u32::MAX } else if f.at >= by { f.at - by } else if f.at < self.known { 0 } else { u32::MAX } }
         if self.known > 0 { self.known = self.known.saturating_sub(by).max(1) } self.primed = None;
