@@ -17,13 +17,8 @@
 - **Maintenance.** A documented format that will stay readable, and a person dedicated to making IZC a success in the long term.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="bench/plots/decode-dark.svg">
-  <img alt="Compression ratio against decompression speed for IZC, Zstandard, LZ4, ZXC, misa77 and Brotli" src="bench/plots/decode-light.svg">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="bench/plots/compress-dark.svg">
-  <img alt="Compression ratio against compression speed for IZC, Zstandard, LZ4, ZXC, misa77 and Brotli" src="bench/plots/compress-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="bench/plots/ratio-dark.svg">
+  <img alt="Compression ratio against decompression and compression speed for IZC, Zstandard, LZ4, ZXC, misa77 and Brotli" src="bench/plots/ratio-light.svg">
 </picture>
 
 | | Ratio | Compress, MB/s | Decompress, GB/s |
