@@ -131,6 +131,9 @@ Entropy coding adds about 0.4 ns per input byte. Code lengths come from Huffman'
 - `window` plants matches at the reach of every window, one byte within it and up to 34 around it, in one call and in streams whose history slides, and reads from the frame how far commands and copies went. With `IZC_LARGE_TESTS` that goes up to the largest window, 1 GiB, and `large` crosses 2 and 4 GiB.
 - The encoding fuzzer takes its input as a program that writes the data, so that 2 KB make up to half a megabyte. With smaller chunks and jobs than usual, that suffices for histories to slide and for threads and restarts.
 - `slide` and `threads` do the same at real sizes, the latter also under ThreadSanitizer.
+- Tests and fuzzers define `IZC_ASSERT`, which checks that the encoder's buffers have room for whatever a block may still bring. Parts of one allocation overrun each other unseen by sanitizers, and only on rare input; that their sizes contradict each other shows on any. Without it the checks compile to nothing.
+- `codec` includes what no file is made of: one byte, noise, bits, counters, and samples with a match of two or three bytes for each byte of noise, which take the most commands.
+- Before a release, run the workflow `codec` by hand or push the tag, and wait for its job `large`: everything past 2 GiB in C and Rust, in up to 7 GB of memory. It also prints the speed of both on data that no file is made of. Read that: a loop may be slow only there, and no limit tells a slow loop from a slow machine. Locally, that is `IZC_LARGE_TESTS`, and in `rust/compare` `cargo test --release -- --ignored --nocapture --test-threads 1`.
 
 ## Limits
 

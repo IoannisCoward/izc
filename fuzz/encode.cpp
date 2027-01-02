@@ -1,4 +1,5 @@
 #define IZC_IMPLEMENTATION
+#define IZC_ASSERT(x) ((x) ? (void)0 : __builtin_trap())
 #define IZC_JOB 16
 #define IZC_CHUNK (1 << 15)
 #include "dictionary.hpp"
@@ -15,6 +16,8 @@ static std::vector<uint8_t> generate(std::span<const uint8_t> code, size_t size,
             for (uint32_t i = 0; i < length; ++i) out.push_back(uint8_t(out[out.size() - back] + (change && i % change == 0)));
         } else if (op < 200 && out.size() > window) {  // One from as far as commands reach, or almost, over the ends of chunks.
             const size_t back = window - next() % 10; for (uint32_t i = 0; i < n * 64; ++i) out.push_back(out[out.size() - back]);
+        } else if (op < 212) {  // Samples of a few bytes, of which one is noise: they take the most commands.
+            const uint32_t width = 2 + op % 3; uint8_t rest[4] = {}; for (uint32_t i = 0; i < n * 256; ++i) { state = state * 1664525 + 1013904223; if (i % width == 0 || i % (24 * width) < width) rest[i % width] = uint8_t(state >> 24); out.push_back(rest[i % width]); }
         } else for (uint32_t i = 0; i < n * (op & 1 ? 64 : 4); ++i) state = state * 1664525 + op + 1013904223, out.push_back(uint8_t((state >> 24) % (op % 3 * 90 + 3)));
     }
     out.resize(size); return out;

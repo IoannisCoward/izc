@@ -213,6 +213,11 @@ IZC_INLINE size_t izc_max(size_t a, size_t b) { return a > b ? a : b; }
 
 IZC_INLINE uint8_t* izc_aligned(uint8_t* p) { return p + (~(uintptr_t)p + 1) % 64; }  // To a cache line.
 
+// Tests define this to check what the encoder relies on: that no input can need more room than there is. Sizes that contradict each other fail on
+// any input, where the damage takes a rare one.
+#ifndef IZC_ASSERT
+#define IZC_ASSERT(x) ((void)(0 && (x)))
+#endif
 typedef struct { uint8_t* data; size_t size; } izc_buffer;
 // Contents are lost when it grows.
 static bool izc_reserve(izc_buffer* b, size_t n) {
@@ -238,7 +243,7 @@ enum {
     IZC_CODES = 0xffffff, IZC_HEADER = 32, IZC_MOST_THREADS = 256, IZC_COPY = 32,
     // A command has up to 7 literals and 31 match bytes, so a copy of 8 bytes and one of 32 execute it. In blocks of long tokens, those without
     // a match have 8 literals more. In entropy blocks the token 0 copies 16.
-    IZC_LITERALS = 7, IZC_MATCH = 31, IZC_LINK = 16, IZC_PARTS = 512,
+    IZC_LITERALS = 7, IZC_MATCH = 31, IZC_LINK = 16, IZC_PARTS = 512, IZC_STEP = 2048,
     IZC_REP0 = 0, IZC_REP1, IZC_NEAR, IZC_FAR,
     IZC_RAW = 0, IZC_REPEAT, IZC_LZ, IZC_ENTROPY,
     // Layouts. Where a command's literal count is: in a short or a long token, or unpacked from an entropy block's, whose literals may be
@@ -1395,7 +1400,7 @@ static uint8_t* izc_write_unit(uint8_t* out, izc_writer* w, const uint8_t* src, 
 }
 // Completes the lanes and moves them together, behind their sizes.
 static uint8_t* izc_close_writer(izc_writer* w, uint8_t* out) {
-    uint32_t size[IZC_LANES], least = UINT32_MAX, most = 0; for (uint32_t s = 0; s < IZC_LANES; ++s) { if (w->held[s]) *w->to[s]++ = (uint8_t)w->bits[s]; size[s] = (uint32_t)(w->to[s] - (w->start + s * w->room)); least = (uint32_t)izc_min(least, size[s]); most = size[s] > most ? size[s] : most; }
+    uint32_t size[IZC_LANES], least = UINT32_MAX, most = 0; for (uint32_t s = 0; s < IZC_LANES; ++s) { if (w->held[s]) *w->to[s]++ = (uint8_t)w->bits[s]; size[s] = (uint32_t)(w->to[s] - (w->start + s * w->room)); IZC_ASSERT(size[s] <= w->room); least = (uint32_t)izc_min(least, size[s]); most = size[s] > most ? size[s] : most; }
     const uint32_t bits = izc_width(most - least); uint64_t held = 0; uint32_t n = 0; out = izc_put_varint(out, (uint64_t)least << 5 | bits);
     for (uint32_t s = 0; s < IZC_LANES; ++s) for (held |= (uint64_t)(size[s] - least) << n, n += bits; n >= 8 || (s == IZC_LANES - 1 && n); held >>= 8, n -= (uint32_t)izc_min(n, 8)) *out++ = (uint8_t)held;
     for (uint32_t s = 0; s < IZC_LANES; ++s) memmove(out, w->start + s * w->room, size[s]), out += size[s];
@@ -1496,6 +1501,7 @@ static void izc_join(izc_part* a, const izc_part* b, float coding) { for (uint32
 static void izc_units(izc_encoder* e, uint32_t stream, const uint8_t* src, uint32_t n) {
     izc_codebook* const book = e->books + stream;
     izc_part* const parts = (izc_part*)e->parts.data; uint16_t order[IZC_PARTS]; float gain[IZC_PARTS]; uint32_t m = 0; if (!n) return;
+    IZC_ASSERT((n - 1) / e->grid < IZC_PARTS && (n - 1) / e->grid < e->parts.size / sizeof *parts);
     for (uint32_t i = 0; i < n; i += e->grid, ++m) { memset(parts + m, 0, sizeof *parts); izc_count(parts + m, src + i, (uint32_t)izc_min(n - i, e->grid)); izc_price_part(parts + m, e->coding); order[m] = (uint16_t)m; }
 #define IZC_GAIN(i) do { izc_part both = parts[order[i]]; const izc_part* right = parts + order[(i) + 1]; izc_join(&both, right, e->coding); gain[i] = parts[order[i]].cost + right->cost - both.cost; } while (0)
     for (uint32_t i = 0; i + 1 < m; ++i) IZC_GAIN(i);
@@ -1519,7 +1525,7 @@ static void izc_units(izc_encoder* e, uint32_t stream, const uint8_t* src, uint3
         if (again) memcpy(code.lengths, book->lengths, 256), code.used = 2, code.bytes = old, code.symbols = book->symbols;
         if ((float)code.bytes + (code.used < 2 ? 0 : again ? ready : fresh) + e->coding * bytes > bytes || (code.used > 1 && !izc_lanes_fit(&e->writer, p->bytes))) code.used = 0;
         if (code.used > 1 && !again) { memcpy(book->lengths, code.lengths, 256); book->longest = 1; book->table = NULL; book->symbols = NULL; }
-        e->coded = izc_write_unit(e->coded, &e->writer, src, p->bytes, &code, again, i + 1 == m); src += p->bytes;
+        e->coded = izc_write_unit(e->coded, &e->writer, src, p->bytes, &code, again, i + 1 == m); src += p->bytes; IZC_ASSERT(e->coded <= e->writer.start);
     }
 }
 static void izc_planes(izc_encoder* e, uint32_t stream, const uint8_t* src, uint32_t bytes, uint32_t width) {
@@ -1536,10 +1542,18 @@ static void izc_block_header(izc_encoder* e, uint32_t mode, uint32_t bytes, uint
     izc_store(e); izc_emit(e, head, (size_t)(p - head)); izc_note(e, e->begin, bytes);
 }
 static void izc_repeat(izc_encoder* e, uint32_t length, uint32_t offset) { for (uint32_t n; length; length -= n) n = (uint32_t)izc_min(length, izc_largest(e->reach_bits)), izc_block_header(e, IZC_REPEAT, n, offset, 0), e->begin += n; }
-static void izc_clear(izc_encoder* e) { e->begin += e->block - e->at.room; memcpy(e->saved, e->at.repeat, sizeof e->saved); e->at = e->base; memcpy(e->at.repeat, e->saved, sizeof e->saved); }
+// Whether the streams have room for all commands and literals that may still come.
+static bool izc_sound(const izc_encoder* e, const izc_cursor* c) {
+    const izc_cursor* const b = &e->base; const size_t most = (size_t)c->most + IZC_STEP, left = most - c->commands, room = (size_t)c->room + 16; if (c->commands > most) return false;
+    for (uint32_t k = 0; k < (c->entropy ? 4 : 1); ++k) if ((size_t)((c->entropy && k < 3 ? b->tokens[k + 1] : b->classes) - c->tokens[k]) < left) return false;
+    return (size_t)(b->nears - b->classes) > most / 4 && (size_t)(b->fars - c->nears) >= 2 * left + 4 && (size_t)(b->literals - c->fars) >= 3 * left + 4
+        && (!c->entropy || (size_t)(b->literals + b->subtracted - c->literals) >= room) && (size_t)(e->streams.data + e->streams.size - c->literals) >= c->subtracted + room;
+}
+static void izc_clear(izc_encoder* e) { e->begin += e->base.room - e->at.room; memcpy(e->saved, e->at.repeat, sizeof e->saved); e->at = e->base; memcpy(e->at.repeat, e->saved, sizeof e->saved); }
 
 static void izc_flush(izc_encoder* e) {
-    izc_cursor *const c = &e->at, *const b = &e->base; const uint32_t bytes = e->block - c->room, part = c->commands & 3; if (!bytes) return;
+    izc_cursor *const c = &e->at, *const b = &e->base; const uint32_t bytes = b->room - c->room, part = c->commands & 3; if (!bytes) return;
+    IZC_ASSERT(izc_sound(e, c));
     if (part) c->classes[c->commands >> 2] = (uint8_t)((c->held & 0xff) >> 2 * (4 - part));
     const uint32_t classes = (uint32_t)izc_class_bytes(c->commands), nears = (uint32_t)(c->nears - b->nears), fars = (uint32_t)(c->fars - b->fars), plain = (uint32_t)(c->literals - b->literals);
     uint32_t size = classes + nears + fars + plain + c->commands; bool subtract = false; uint8_t* lanes = NULL;
@@ -1873,12 +1887,13 @@ static void izc_collect_trees(izc_encoder* e, const uint8_t* src, uint32_t from,
                 // Equal up to the limit: keep the older node below this one, and look past it only for a legal distance.
                 // Near the end of the input so far, though, their order is not known yet: there the older ones go.
                 *w->cursor[0] = w->limit < IZC_LONGEST ? IZC_NO_NODE : node; *w->cursor[1] = IZC_NO_NODE;
-                for (uint32_t q = node; w->best < w->limit && w->left; --w->left) {
-                    q = t.links[q & mask][1]; if (q >= w->pos || w->pos - q > reach || izc_prefix(here, src + q, w->limit) != w->limit) break;
-                    if (w->pos - q >= least) w->best = w->limit, w->found[w->count].length = w->limit, w->found[w->count++].offset = w->pos - q;
+                // Nodes nearer than that do not count: there are at most 31, and in a run of one byte they come first.
+                for (uint32_t q = node, next; w->best < w->limit && w->left; q = next) {
+                    next = t.links[q & mask][1]; if (next >= q || w->pos - next > reach || izc_prefix(here, src + next, w->limit) != w->limit) break;
+                    if (w->pos - next >= least) w->best = w->limit, w->found[w->count].length = w->limit, w->found[w->count++].offset = w->pos - next;
                 }
             } else *w->cursor[0] = *w->cursor[1] = IZC_NO_NODE;
-            t.heads[w->hash] = w->pos; izc_list* const list = e->lists + (w->pos - from); list->begin = total;
+            t.heads[w->hash] = w->pos; izc_list* const list = e->lists + (w->pos - from); list->begin = total; IZC_ASSERT(w->count <= 64 && (total + w->count + 3) * sizeof *matches <= e->matches.size);
             for (uint32_t k = 0; k < w->count; k += 4) memcpy(matches + total + k, w->found + k, 4 * sizeof *matches);
             list->end = total += w->count;
             // The parser takes the earliest long match, so only that one may suppress searches. Walks can finish out of order.
@@ -2336,16 +2351,16 @@ static izc_error izc_begin(izc_encoder* e, uint64_t size, uint64_t total, const 
     const uint32_t reach = e->reach_bits = far_ ? (uint32_t)izc_min(o->window ? o->window : izc_min(izc_width(o->dictionary->size) + 1, IZC_MAX_HISTORY - 1), fits) : e->window_bits; e->far_bits = far_ ? reach - 6 : 0; e->reach = reach > IZC_MAX_WINDOW ? 1u << reach : e->window; e->known = 0; e->tiny = reach <= IZC_SMALL_WINDOW && !o->dictionary; e->extended = !e->entropy && (fast || e->tiny);
     e->block = (uint32_t)izc_min(o->block ? o->block : e->entropy ? IZC_BLOCK : 1u << 17, izc_largest(reach));
     if (far_ && !izc_reserve(&e->far_, sizeof(izc_far) << e->far_bits)) return IZC_MEMORY;
-    // A block ends once it has 2048 commands more than one for every four bytes; one step adds 2048 at most. Slack absorbs whole-word stores.
+    // A block ends once it has 2048 commands more than one for every four bytes; one step adds as many at most. Slack absorbs whole-word stores.
     // Lanes have room for blocks twice as large as those worth coding.
-    const size_t n = size < e->block ? (size_t)size : e->block, slack = 64, most = n / 4 + 2048, m = most + 2048 + slack, kinds = e->entropy ? 4 : 1; e->lane_room = n / 6 + 64;
+    const size_t n = size < e->block ? (size_t)size : e->block, slack = 64, most = n / 4 + 2048, m = most + IZC_STEP + slack, kinds = e->entropy ? 4 : 1; e->lane_room = n / 6 + 64;
     if (!izc_reserve_sparse(&e->streams, (kinds + 6) * m + kinds / 4 * (n + slack) + n + slack) || (e->entropy && (!izc_reserve_sparse(&e->payload, IZC_LANES * e->lane_room + 5 * m + n + 8 * n / 2048 + 8192) || !izc_reserve(&e->parts, (n / e->grid + 2) * sizeof(izc_part)))) || !izc_size_tables(e, total)) return IZC_MEMORY;
     if (o->level >= 10) izc_reset_prices(&e->prices, e->entropy, e->tiny, e->coding), memset(&e->seen, 0, sizeof e->seen);
     izc_cursor* const b = &e->base; uint8_t* p = e->streams.data; memset(b, 0, sizeof *b);
     for (uint32_t k = 0; k < kinds; ++k) b->tokens[k] = p, p += m;
     b->classes = p; p += m; b->nears = p; p += 2 * m; b->fars = p; p += 3 * m; b->literals = p; b->subtracted = e->entropy ? n + slack : 0; b->most = (uint32_t)most;
-    b->room = e->block; b->longest = 96; b->repeat[0] = b->repeat[1] = IZC_LEAST(e->tiny); b->tiny = e->tiny; b->entropy = e->entropy; b->extended = e->extended;
-    e->at = *b; memcpy(e->saved, b->repeat, sizeof e->saved); e->stored = 0; e->full = false; e->fresh = true; e->stale = false; e->check = 0; e->factor = 1; e->checksum = o->checksum; e->left = size; e->dictionary = o->dictionary;
+    b->room = (uint32_t)n; b->longest = 96; b->repeat[0] = b->repeat[1] = IZC_LEAST(e->tiny); b->tiny = e->tiny; b->entropy = e->entropy; b->extended = e->extended;
+    IZC_ASSERT(izc_sound(e, b)); e->at = *b; memcpy(e->saved, b->repeat, sizeof e->saved); e->stored = 0; e->full = false; e->fresh = true; e->stale = false; e->check = 0; e->factor = 1; e->checksum = o->checksum; e->left = size; e->dictionary = o->dictionary;
     if (e->entropy && !izc_first_books(e->books, e->dictionary, e->tiny, &e->common)) return IZC_MEMORY;
     if (o->level >= 10 && e->entropy && e->books[1].longest) izc_expect(e, e->books);
     e->threads = o->threads < IZC_MOST_THREADS ? o->threads : IZC_MOST_THREADS; e->job = 1u << (e->window_bits > IZC_JOB ? e->window_bits : IZC_JOB); e->overlap = e->job >> (o->level < 5 ? 3 : 2); e->running = false; if (e->threads < 2 || size <= e->job) e->job = 0;

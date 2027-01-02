@@ -1,5 +1,5 @@
 name: codec
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 jobs:
   build:
     strategy:
@@ -43,4 +43,20 @@ jobs:
       - run: cargo test --release ${{ matrix.features }}
         working-directory: rust
       - run: cargo test ${{ matrix.features }}
+        working-directory: rust/compare
+  # Before a release: everything that takes gigabytes. For tags, and by hand.
+  large:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DIZC_TESTS=OFF -DIZC_LARGE_TESTS=ON
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --release -- --ignored --nocapture --test-threads 1
         working-directory: rust/compare

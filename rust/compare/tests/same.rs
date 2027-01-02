@@ -116,8 +116,29 @@ fn damaged() {
 fn huge() {
     let (mut r, s) = (Random::new(10), Source::new()); let n = (1 << 31) + (9 << 20) + 65; let mut input = s.make(&mut r, 3 << 20); input.resize(n, 7); let more = s.make(&mut r, 12 << 20); input[n - more.len()..].copy_from_slice(&more);
     let (mut ce, mut re, mut rd) = (Encoder::new(), izc::Encoder::new(), izc::Decoder::new());
-    for (level, entropy, window, threads) in [(0, Entropy::None, 0, 1), (3, Entropy::None, 0, 4), (6, Entropy::Full, 0, 4), (4, Entropy::None, 28, 1), (7, Entropy::None, 30, 3), (10, Entropy::None, 0, 1)] {
+    for (level, entropy, window, threads) in [(0, Entropy::None, 0, 1), (3, Entropy::None, 0, 4), (6, Entropy::Full, 0, 4), (4, Entropy::None, 28, 1), (7, Entropy::None, 30, 3), (10, Entropy::None, 0, 1), (11, Entropy::None, 0, 1)] {
         let o = Options { level, entropy, window, threads, ..Options::default() }; let what = name(&o, n); let frame = ce.compress(&input, &o, None); let mut mine = Vec::new(); re.compress(&input, &mut mine, &o).unwrap(); equal(&frame, &mine, &what);
         let mut out = vec![0; n]; assert_eq!(rd.decompress(&frame, &mut out), Ok((frame.len(), n))); assert!(input == out, "{what}"); println!("{what}: {}", frame.len());
+    }
+}
+// What no file is made of, where some loop may take far longer than usual: MB/s of C, and how much faster Rust is. To be read, as no limit tells
+// a slow machine from a slow loop.
+#[test] #[ignore]
+fn speed() {
+    let mut r = Random::new(11); let n = 2 << 20; let block: Vec<u8> = (0..300).map(|_| r.below(256) as u8).collect(); let (mut ce, mut re) = (Encoder::new(), izc::Encoder::new());
+    let mut samples = |w: usize| { let mut d: Vec<u8> = Vec::with_capacity(n); for i in 0..n { let x = if i % w == 0 || i % (24 * w) < w { r.below(256) as u8 } else { d[i - w] }; d.push(x) } d }; let (two, three, four) = (samples(2), samples(3), samples(4));
+    let mut each = |f: &mut dyn FnMut(usize, &mut Random) -> u8| (0..n).map(|i| f(i, &mut r)).collect::<Vec<u8>>();
+    let all = [("one byte", vec![7; n]), ("two bytes", each(&mut |i, _| i as u8 & 1)), ("300 bytes", each(&mut |i, _| block[i % 300])), ("noise", each(&mut |_, r| r.below(256) as u8)), ("bits", each(&mut |_, r| r.below(2) as u8)), ("rare", each(&mut |_, r| if r.one_in(50) { r.below(256) as u8 } else { 0 })),
+        ("counter", each(&mut |i, _| (i as u32 / 4).to_le_bytes()[i % 4])), ("samples of 2", two), ("samples of 3", three), ("samples of 4", four), ("izc.h", Source::new().text.into_iter().cycle().take(n).collect())];
+    for entropy in [Entropy::None, Entropy::Full] {
+        let levels = [-3, 0, 3, 5, 7, 9, 10, 11, 12]; println!("{:<14}{}", format!("{entropy:?}"), levels.map(|l| format!("{l:>13}")).concat());
+        for (kind, input) in &all {
+            print!("{kind:<14}"); for level in levels {
+                let o = Options { level, entropy, ..Options::default() }; let (mut c, mut rust) = (f64::MAX, f64::MAX); let (mut frame, mut mine) = (Vec::new(), Vec::new()); let start = Instant::now();
+                while start.elapsed().as_millis() < 60 { let t = Instant::now(); frame = ce.compress(input, &o, None); c = c.min(t.elapsed().as_secs_f64()); mine = Vec::new(); let t = Instant::now(); re.compress(input, &mut mine, &o).unwrap(); rust = rust.min(t.elapsed().as_secs_f64()) }
+                equal(&frame, &mine, kind); print!("{:>7.0}{:>+5.0}%", n as f64 / c / 1e6, 100. * (c / rust - 1.))
+            }
+            println!()
+        }
     }
 }

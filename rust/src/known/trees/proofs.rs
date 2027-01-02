@@ -15,5 +15,5 @@ proof! { fn launches() { each(|i| { let mut t = forest(i); t.launch(i, any()); a
 proof! { #[kani::stub(crate::known::prefix_from, crate::known::proofs::prefix_from_)] #[kani::stub(Forest::older, Forest::older_)] fn steps() { each(|i| { let mut t = forest(i); t.step(i); assert!(t.sound() && t.safe(i)) }) } }
 // Of any number of these, the stand-in above is the sum.
 proof! { #[kani::stub(crate::known::prefix, prefix_)] fn turns() { each(|i| {
-    let mut t = forest(i); let (left, count) = (t.walks[i].left, t.walks[i].count); let on = t.past(i, any()).is_some(); let w = &t.walks[i]; let by = left - w.left; assert!(w.count >= count && w.count - count <= by && by == u32::from(on) && t.sound() && t.safe(i))
+    let mut t = forest(i); let (left, count) = (t.walks[i].left, t.walks[i].count); let on = t.past(i, any()).is_some(); let w = &t.walks[i]; let by = left - w.left; assert!(w.count >= count && w.count - count <= by && by <= u32::from(on) && t.sound() && t.safe(i))
 }) } }

@@ -1,5 +1,8 @@
 #pragma once
+#include <cstdio>
+#include <cstdlib>
 #define IZC_IMPLEMENTATION
+#define IZC_ASSERT(x) ((x) ? (void)0 : (std::fputs("IZC relies on " #x "\n", stderr), std::abort()))
 #include <izc.hpp>
 #include <algorithm>
 #include <array>

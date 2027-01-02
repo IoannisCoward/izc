@@ -16,8 +16,11 @@ static std::vector<std::pair<std::string, Data>> corpora() {
         default: { size_t n = std::min<size_t>(random() % 20000, words.size()), at = random() % (words.size() - n + 1); mixed.insert(mixed.end(), words.begin() + ptrdiff_t(at), words.begin() + ptrdiff_t(at + n)); }
     }
     add("mixed", mixed);
-    // Samples of three bytes, of which one is noise, take more commands than anything else.
-    for (uint32_t n : {65'000, 300'000}) { Data samples(n); uint8_t high = 0, middle = 0; for (uint32_t i = 0; i < n; ++i) { if (i % 72 == 0) high = uint8_t(random()), middle = uint8_t(random()); samples[i] = i % 3 == 0 ? uint8_t(random()) : i % 3 == 1 ? middle : high; } add("samples" + std::to_string(n), samples); }
+    // What no file is made of. Samples of a few bytes, of which one is noise, take the most commands.
+    for (uint32_t width : {2, 3, 4}) for (uint32_t n : {20'000, 65'000, 300'000}) { Data samples(n); uint8_t rest[4] = {}; for (uint32_t i = 0; i < n; ++i) { if (i % width == 0 || i % (24 * width) < width) rest[i % width] = uint8_t(random()); samples[i] = rest[i % width]; } add("samples" + std::to_string(width) + "x" + std::to_string(n), samples); }
+    const uint32_t n = 1'200'000; Data byte(n, 7), noise(n), pair(n), bits(n), rare(n), counter(n);
+    for (uint32_t i = 0; i < n; ++i) noise[i] = uint8_t(random()), pair[i] = i & 1, bits[i] = random() & 1, rare[i] = random() % 50 ? 0 : uint8_t(random()), counter[i] = uint8_t(i / 4 >> 8 * (i % 4));
+    add("byte", byte); add("noise", noise); add("pair", pair); add("bits", bits); add("rare", rare); add("counter", counter);
     return all;
 }
 
@@ -37,7 +40,7 @@ int main(int argc, char** argv) { return run([&] {
             const bool sized = random() % 4; const uint32_t flushes = random() % 3 ? 0 : 1 + random() % 8; const auto streamed = stream(encoding, options, data, sized, data.size() < 2000 ? 1 + random() % 300 : random() % 3 ? 200'000 : 0, flushes, random);
             if (sized && !flushes) require(std::ranges::equal(streamed, frame.bytes), "streams differ " + where); else require(std::ranges::equal(decompress(streamed), data), "streamed " + where);
             // The fastest levels rather store what they can hardly compress.
-            if (data.size() > 600'000 && block > 5000 && window != 10 && (level >= 0 || (name == "mixed" && !window))) require(e.written * 3 < data.size() * 2, "ratio " + where);
+            if (data.size() > 600'000 && name != "noise" && name != "bits" && name != "counter" && block > 5000 && window != 10 && (level >= 0 || (name == "mixed" && !window))) require(e.written * 3 < data.size() * 2, "ratio " + where);
         }
     }
     Data text(100'000, 'x'); for (auto& x : text) x = uint8_t('a' + random() % 4); auto frame = compress(text);

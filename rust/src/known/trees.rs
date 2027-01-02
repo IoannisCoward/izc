@@ -64,12 +64,13 @@ impl<'a> Forest<'a> {
     }
     #[inline(never)]
     fn older(&mut self, i: usize, mut node: u32) { while let Some(next) = self.past(i, node) { node = next } }
-    // One further down, if it is as equal as can be and there is none yet at a legal distance.
+    // One further down, if it is as equal as can be and there is none yet at a legal distance. Those that are nearer do not count: there are at
+    // most 31, and in a run of one byte they come first.
     #[inline(always)]
     fn past(&mut self, i: usize, node: u32) -> Option<u32> {
         let w = &mut self.walks[i & (WALKS - 1)]; if w.best >= w.limit || w.left == 0 { return None }
-        let q = self.links[(node.wrapping_mul(2) & self.mask | 1) as usize]; if q >= w.pos || w.pos - q > self.reach || prefix(self.src, w.pos as usize, q as usize, w.limit as usize) != w.limit { return None }
-        if w.pos - q >= self.least { w.best = w.limit; w.found[w.count as usize] = Found { length: w.limit, offset: w.pos - q }; w.count += 1 } w.left -= 1; Some(q)
+        let q = self.links[(node.wrapping_mul(2) & self.mask | 1) as usize]; if q >= node || q >= w.pos || w.pos - q > self.reach || prefix(self.src, w.pos as usize, q as usize, w.limit as usize) != w.limit { return None }
+        if w.pos - q >= self.least { w.best = w.limit; w.found[w.count as usize] = Found { length: w.limit, offset: w.pos - q }; w.count += 1; w.left -= 1 } Some(q)
     }
     /// The position of a search that has ended, successively longer matches, nearest first, and how many they are.
     #[inline(always)] pub fn found(&self, i: usize) -> (usize, &[Found; FOUND], usize) { let w = &self.walks[i & (WALKS - 1)]; (w.pos as usize, &w.found, w.count as usize) }

@@ -28,7 +28,7 @@ impl Sink {
     /// For blocks of up to n bytes, in the memory of another.
     pub fn new(old: Option<Self>, n: u32, entropy: bool, extended: bool, small: bool) -> Self {
         let (most, kinds) = (n / 4 + 2048, if entropy { 4 } else { 1 }); let (n, m) = (n as usize, (most + STEP) as usize + SLACK);
-        let (c, l) = (kinds * m, (kinds + 6) * m); let subtracted = if entropy { n + SLACK } else { 0 }; let mut s = old.map_or(Vec::new(), |x| x.s); if s.len() < l + subtracted + n + SLACK { s.resize(l + subtracted + n + SLACK, 0) }
+        let (c, l) = (kinds * m, (kinds + 6) * m); let subtracted = if entropy { n + SLACK } else { 0 }; let mut s = old.map_or(Vec::new(), |x| x.s); if s.len() < l + subtracted + n + SLACK { s = vec![0; l + subtracted + n + SLACK] }  // Memory that is new is zero already.
         let base = Cursor { tokens: std::array::from_fn(|k| if k < kinds { k * m } else { 0 }), classes: c, nears: c + m, fars: c + 3 * m, literals: l, subtracted, commands: 0, most, room: n as u32, longest: LONGEST, held: 0, repeat: [least(small); 2], entropy, extended, small };
         let x = Sink { s, base, c: base }; must!(x.sound()); x
     }
